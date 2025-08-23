@@ -33,8 +33,6 @@
 #include "msm_gem.h"
 #include "phy/dsi_phy.h"
 
-#define DSI_RESET_TOGGLE_DELAY_MS 20
-
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);
 
 static int dsi_get_version(const void __iomem *base, u32 *major, u32 *minor)
@@ -1149,7 +1147,7 @@ static void dsi_sw_reset(struct msm_dsi_host *msm_host)
 
 	/* dsi controller can only be reset while clocks are running */
 	dsi_write(msm_host, REG_DSI_RESET, 1);
-	msleep(DSI_RESET_TOGGLE_DELAY_MS); /* make sure reset happen */
+	udelay(5); /* make sure reset happen: the vendor kernel waits 1 us */
 	dsi_write(msm_host, REG_DSI_RESET, 0);
 	wmb(); /* controller out of reset */
 
@@ -1200,20 +1198,33 @@ static void dsi_set_tx_power_mode(int mode, struct msm_dsi_host *msm_host)
 
 static void dsi_wait4video_done(struct msm_dsi_host *msm_host)
 {
-	u32 ret = 0;
-	struct device *dev = &msm_host->pdev->dev;
+	const struct drm_display_mode *mode = msm_host->mode;
+	unsigned long timeout = msecs_to_jiffies(70);
+	unsigned long done;
 
-	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_VIDEO_DONE, 1);
+	/* the frame being sent, then the one whose end is awaited */
+	if (mode && mode->clock)
+		timeout = usecs_to_jiffies(DIV_ROUND_UP_ULL(2000ULL * mode->htotal *
+							    mode->vtotal,
+							    mode->clock));
 
 	reinit_completion(&msm_host->video_comp);
 
-	ret = wait_for_completion_timeout(&msm_host->video_comp,
-			msecs_to_jiffies(70));
+	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_VIDEO_DONE, 1);
 
-	if (ret == 0)
-		DRM_DEV_ERROR(dev, "wait for video done timed out\n");
+	done = wait_for_completion_timeout(&msm_host->video_comp, timeout);
 
 	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_VIDEO_DONE, 0);
+
+	/*
+	 * The video engine stays busy once the timing engine has stopped, and
+	 * every command after it would time out too: reset the host.
+	 */
+	if (!done) {
+		DRM_DEV_DEBUG(&msm_host->pdev->dev,
+			      "no video done, resetting the host\n");
+		dsi_sw_reset(msm_host);
+	}
 }
 
 static void dsi_wait4video_eng_busy(struct msm_dsi_host *msm_host)
