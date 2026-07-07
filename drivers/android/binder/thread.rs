@@ -624,6 +624,8 @@ impl Thread {
             thread_has_deferred_work = !inner.work_list.is_empty();
         }
 
+        self.restore_priority(&self.process.default_priority);
+
         // If the caller doesn't want to wait, try to grab work from the process queue.
         //
         // We know nothing will have been queued directly to the thread queue because it is not in
@@ -647,8 +649,6 @@ impl Thread {
             if let Some(work) = inner.pop_work() {
                 return Ok(Some(work));
             }
-
-            self.restore_priority(&self.process.default_priority);
 
             inner.looper_flags |= LooperFlag::Waiting | LooperFlag::WaitingProc;
             let signal_pending = self.work_condvar.wait_interruptible_freezable(&mut inner);
