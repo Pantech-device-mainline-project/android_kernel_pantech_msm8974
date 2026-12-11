@@ -8,6 +8,9 @@
 #include "qcom-msm8974pro.dtsi"
 #include "pm8841.dtsi"
 #include "pm8941.dtsi"
+#include <dt-bindings/clock/qcom,gcc-msm8974.h>
+#include <dt-bindings/clock/qcom,mmcc-msm8974.h>
+#include <dt-bindings/reset/qcom,gcc-msm8974.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
@@ -133,6 +136,61 @@
 };
 
 &soc {
+	/*
+	 * The SMMU in front of the MDP: TrustZone owns its global space
+	 * (secure id 1), Linux programs context bank 0, the non-secure one
+	 * of stream 0 the MDP issues
+	 */
+	/*
+	 * The micro-USB port is wired to the USB3 core, whose PHYs are set
+	 * up through its QSCRATCH space
+	 */
+	usb3: usb@f9200000 {
+		compatible = "qcom,msm8974-dwc3", "qcom,snps-dwc3";
+		reg = <0xf9200000 0x100000>;
+		clocks = <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
+			 <&gcc GCC_USB30_MASTER_CLK>,
+			 <&gcc GCC_USB30_SLEEP_CLK>,
+			 <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+			 <&rpmcc RPM_SMD_DIFF_CLK>,
+			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>;
+		clock-names = "cfg_noc", "core", "sleep", "mock_utmi", "phy_ref",
+			      "phy_sleep";
+		assigned-clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+				  <&gcc GCC_USB30_MASTER_CLK>;
+		/* 24 MHz after the branch divider, the period of the core's ref */
+		assigned-clock-rates = <48000000>, <125000000>;
+		snps,ref-clock-period-ns = <41>;
+		interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dwc_usb3", "hs_phy_irq";
+
+		qcom,hsphy-init = <0x00f19da4>;
+		/* The HS PHY is routed to this core, not to the HS one */
+		qcom,phy-select = <&tcsr 0xb000 1>;
+
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
+	};
+
+	mdp_iommu: iommu@fd928000 {
+		compatible = "qcom,msm8974-iommu", "qcom,msm-iommu-v1";
+		ranges = <0 0xfd930000 0x3000>;
+		clocks = <&mmcc MDSS_AHB_CLK>, <&mmcc MDSS_AXI_CLK>;
+		clock-names = "iface", "bus";
+		power-domains = <&mmcc MDSS_GDSC>;
+		qcom,iommu-secure-id = <1>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		#iommu-cells = <1>;
+
+		iommu-ctx@0 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x0 0x1000>;
+			interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
+		};
+	};
+
 	/* BLSP1 QUP5, not in the SoC dtsi; carries the fuel gauge */
 	blsp1_i2c5: i2c@f9927000 {
 		compatible = "qcom,i2c-qup-v2.1.1";
@@ -187,6 +245,10 @@
 
 &mdss {
 	status = "okay";
+};
+
+&mdp {
+	iommus = <&mdp_iommu 0>;
 };
 
 &mdss_dsi0 {
@@ -311,7 +373,11 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 
+			/* The USB3 core's HS PHY, which has no driver: in HPM */
+			regulator-always-on;
 			regulator-boot-on;
+			regulator-system-load = <19000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l7: l7 {
@@ -418,7 +484,11 @@
 			regulator-min-microvolt = <3075000>;
 			regulator-max-microvolt = <3075000>;
 
+			/* The USB3 core's HS PHY, which has no driver: in HPM */
+			regulator-always-on;
 			regulator-boot-on;
+			regulator-system-load = <16000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_lvs3: lvs3 {};
@@ -525,28 +595,4 @@
 	};
 };
 
-&usb {
-	phys = <&usb_hs1_phy>;
-	phy-select = <&tcsr 0xb000 0>;
-	extcon = <&smbb>, <&usb_id>;
-	vbus-supply = <&chg_otg>;
 
-	hnp-disable;
-	srp-disable;
-	adp-disable;
-
-	/* A gadget from the boot, for the console on ttyGS0 */
-	dr_mode = "peripheral";
-
-	status = "okay";
-};
-
-&usb_hs1_phy {
-	status = "okay";
-
-	v1p8-supply = <&pm8941_l6>;
-	v3p3-supply = <&pm8941_l24>;
-
-	extcon = <&smbb>;
-	qcom,init-seq = /bits/ 8 <0x1 0x64>;
-};
