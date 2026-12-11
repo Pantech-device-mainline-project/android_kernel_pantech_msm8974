@@ -342,6 +342,10 @@
 	};
 };
 
+&pm8941_vib {
+	status = "okay";
+};
+
 &pm8941_gpios {
 	gpio_keys_default: gpio-keys-active-state {
 		pull-up-pins {
