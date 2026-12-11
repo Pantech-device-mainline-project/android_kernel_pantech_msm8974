@@ -15,6 +15,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include "qcom-msm8974pro-pantech-ef63-camera.dtsi"
 
 / {
 	model = "Pantech VEGA Iron 2";
@@ -660,6 +661,7 @@
 		pm8941_l17: l17 {
 			regulator-min-microvolt = <2850000>;
 			regulator-max-microvolt = <2850000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l18: l18 {
@@ -688,15 +690,17 @@
 			regulator-boot-on;
 		};
 
+		/* The analog supplies of the cameras */
 		pm8941_l22: l22 {
-			regulator-min-microvolt = <3000000>;
-			regulator-max-microvolt = <3000000>;
+			regulator-min-microvolt = <2850000>;
+			regulator-max-microvolt = <2850000>;
 			regulator-allow-set-load;
 		};
 
 		pm8941_l23: l23 {
-			regulator-min-microvolt = <3000000>;
-			regulator-max-microvolt = <3000000>;
+			regulator-min-microvolt = <2850000>;
+			regulator-max-microvolt = <2850000>;
+			regulator-allow-set-load;
 		};
 
 		pm8941_l24: l24 {
@@ -710,6 +714,7 @@
 			regulator-allow-set-load;
 		};
 
+		pm8941_lvs2: lvs2 {};
 		pm8941_lvs3: lvs3 {};
 	};
 };
