@@ -171,3 +171,15 @@ const unsigned long RUST_CONST_HELPER_GPU_BUDDY_TRIM_DISABLE = GPU_BUDDY_TRIM_DI
 #include "../../drivers/android/binder/rust_binder.h"
 #include "../../drivers/android/binder/rust_binder_events.h"
 #endif
+
+#ifdef CONFIG_ASHMEM_RUST
+#include <linux/compat.h>
+#include <linux/memfd.h>
+#include <linux/mman.h>
+#include <linux/personality.h>
+#include <linux/shmem_fs.h>
+#include <uapi/linux/falloc.h>
+#include "../../drivers/staging/android/ashmem.h"
+const size_t RUST_CONST_HELPER_ASHMEM_NAME_PREFIX_LEN = ASHMEM_NAME_PREFIX_LEN;
+const size_t RUST_CONST_HELPER_ASHMEM_FULL_NAME_LEN = ASHMEM_FULL_NAME_LEN;
+#endif
