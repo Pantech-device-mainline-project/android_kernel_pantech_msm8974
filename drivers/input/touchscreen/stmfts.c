@@ -64,6 +64,13 @@
 #define STMFTS_MASK_KEY_MENU			0x01
 #define STMFTS_MASK_KEY_BACK			0x02
 
+/* Register access of the older firmware, as on the Pantech ef63 */
+#define STMFTS_LEGACY_REG_WRITE			0xb6
+#define STMFTS_LEGACY_REG_INT			0x1c
+#define STMFTS_LEGACY_REG_RESET			0x23
+#define STMFTS_LEGACY_INT_ENABLE		0x41
+#define STMFTS_LEGACY_INT_DISABLE		0x00
+
 #define STMFTS_EVENT_SIZE	8
 #define STMFTS_STACK_DEPTH	32
 #define STMFTS_DATA_MAX_SIZE	(STMFTS_EVENT_SIZE * STMFTS_STACK_DEPTH)
@@ -103,6 +110,7 @@ struct stmfts_data {
 	struct completion cmd_done;
 
 	bool use_key;
+	bool legacy;
 	bool led_status;
 	bool hover_enabled;
 	bool running;
@@ -552,9 +560,82 @@ static void stmfts_reset(struct stmfts_data *sdata)
 	msleep(50);
 }
 
+static int stmfts_legacy_write_reg(struct stmfts_data *sdata, u8 reg, u8 val)
+{
+	u8 buf[] = { STMFTS_LEGACY_REG_WRITE, 0x00, reg, val };
+	int ret;
+
+	ret = i2c_master_send(sdata->client, buf, sizeof(buf));
+	if (ret < 0)
+		return ret;
+
+	return ret == sizeof(buf) ? 0 : -EIO;
+}
+
+/*
+ * The older firmware has no reset command, keeps its interrupt off after a
+ * reset until told otherwise, and answers the commands with no event:
+ * reset it through its registers and poll for it to come up.
+ */
+static int stmfts_legacy_configure(struct stmfts_data *sdata)
+{
+	struct device *dev = &sdata->client->dev;
+	u8 event[STMFTS_EVENT_SIZE];
+	int err, i;
+
+	/* Keep the interrupt handler off the events polled for here */
+	disable_irq(sdata->client->irq);
+
+	err = stmfts_legacy_write_reg(sdata, STMFTS_LEGACY_REG_RESET, 0x01);
+	if (err)
+		goto out;
+
+	msleep(10);
+
+	for (i = 0; i < 50; i++) {
+		err = i2c_smbus_read_i2c_block_data(sdata->client,
+						    STMFTS_READ_ONE_EVENT,
+						    sizeof(event), event);
+		if (err == sizeof(event) &&
+		    event[0] == STMFTS_EV_CONTROLLER_READY)
+			break;
+		msleep(10);
+	}
+	if (i == 50) {
+		dev_err(dev, "controller not ready after reset\n");
+		err = -ETIMEDOUT;
+		goto out;
+	}
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_OUT);
+	if (err)
+		goto out;
+
+	msleep(20);
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_FULL_FORCE_CALIBRATION);
+	if (err)
+		goto out;
+
+	msleep(20);
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_CLEAR_EVENT_STACK);
+	if (err)
+		goto out;
+
+	err = stmfts_legacy_write_reg(sdata, STMFTS_LEGACY_REG_INT,
+				      STMFTS_LEGACY_INT_ENABLE);
+out:
+	enable_irq(sdata->client->irq);
+	return err;
+}
+
 static int stmfts_configure(struct stmfts_data *sdata)
 {
 	int err;
+
+	if (sdata->legacy)
+		return stmfts_legacy_configure(sdata);
 
 	err = stmfts_command(sdata, STMFTS_SYSTEM_RESET);
 	if (err)
@@ -717,6 +798,7 @@ static int stmfts_probe(struct i2c_client *client)
 	input_set_abs_params(sdata->input, ABS_DISTANCE, 0, 255, 0, 0);
 
 	sdata->use_key = device_property_read_bool(dev, "touch-key-connected");
+	sdata->legacy = device_is_compatible(dev, "st,stmfts-legacy");
 	if (sdata->use_key) {
 		input_set_capability(sdata->input, EV_KEY, KEY_MENU);
 		input_set_capability(sdata->input, EV_KEY, KEY_BACK);
@@ -831,6 +913,7 @@ static const struct dev_pm_ops stmfts_pm_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id stmfts_of_match[] = {
 	{ .compatible = "st,stmfts", },
+	{ .compatible = "st,stmfts-legacy", },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, stmfts_of_match);
