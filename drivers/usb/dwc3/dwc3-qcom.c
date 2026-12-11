@@ -6,6 +6,8 @@
 
 #include <linux/io.h>
 #include <linux/of.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/clk.h>
 #include <linux/irq.h>
 #include <linux/of_clk.h>
@@ -34,6 +36,14 @@
 #define PIPE_UTMI_CLK_SEL			BIT(0)
 #define PIPE3_PHYSTATUS_SW			BIT(3)
 #define PIPE_UTMI_CLK_DIS			BIT(8)
+
+#define QSCRATCH_PARAMETER_OVERRIDE_X		0x14
+#define QSCRATCH_CHARGING_DET_CTRL		0x18
+#define QSCRATCH_ALT_INTERRUPT_EN		0x20
+#define QSCRATCH_HS_PHY_IRQ_STAT		0x24
+#define QSCRATCH_CGCTL				0x28
+#define QSCRATCH_SS_PHY_PARAM_CTRL_1		0x34
+#define DBM_EN					BIT(1)
 
 #define PWR_EVNT_LPM_IN_L2_MASK			BIT(4)
 #define PWR_EVNT_LPM_OUT_L2_MASK		BIT(5)
@@ -73,6 +83,8 @@ struct dwc3_qcom {
 	void __iomem		*qscratch_base;
 	struct dwc3		dwc;
 	struct clk_bulk_data	*clks;
+	/* The PHY senses VBUS itself, QSCRATCH has no override of it */
+	bool			no_vbus_override;
 	int			num_clocks;
 	struct reset_control	*resets;
 	struct dwc3_qcom_port	ports[DWC3_QCOM_MAX_PORTS];
@@ -115,6 +127,9 @@ static inline void dwc3_qcom_clrbits(void __iomem *base, u32 offset, u32 val)
 
 static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 {
+	if (qcom->no_vbus_override)
+		return;
+
 	if (enable) {
 		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
@@ -607,6 +622,76 @@ static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 };
 
+/*
+ * MSM8974 has no PHY driver for its USB3 core: the PHYs are set up through
+ * QSCRATCH, as the downstream kernel does.
+ */
+static int dwc3_qcom_msm8974_phy_init(struct dwc3_qcom *qcom,
+				      resource_size_t base)
+{
+	void __iomem *qs = qcom->qscratch_base;
+	void __iomem *phycfg;
+	unsigned int args[2];
+	struct regmap *tcsr;
+	u32 val;
+
+	/* The HS PHY is shared with the HS core: hand it to this one */
+	tcsr = syscon_regmap_lookup_by_phandle_args(qcom->dev->of_node,
+						    "qcom,phy-select",
+						    ARRAY_SIZE(args), args);
+	if (IS_ERR(tcsr))
+		return dev_err_probe(qcom->dev, PTR_ERR(tcsr),
+				     "failed to get phy-select\n");
+	regmap_write(tcsr, args[0], args[1]);
+
+	/* The bootloader's charger detection may be left on the data lines */
+	writel(0, qs + QSCRATCH_CHARGING_DET_CTRL);
+	writel(0xfff, qs + QSCRATCH_HS_PHY_IRQ_STAT);
+	writel(0, qs + QSCRATCH_ALT_INTERRUPT_EN);
+
+	/* The SS PHY's reference clock from the pads, needed in HS mode too */
+	writel(0x10210002, qs + QSCRATCH_SS_PHY_CTRL);
+	msleep(30);
+	writel(0x10210082, qs + QSCRATCH_SS_PHY_CTRL);
+	usleep_range(2000, 2200);
+	writel(0x10210002, qs + QSCRATCH_SS_PHY_CTRL);
+	usleep_range(2000, 2200);
+	writel(0x10210102, qs + QSCRATCH_SS_PHY_CTRL);
+	writel(0x07f8164d, qs + QSCRATCH_SS_PHY_PARAM_CTRL_1);
+	usleep_range(2000, 2200);
+
+	/* HS PHY: UTMI clock on, HV interrupts clamped, retention off */
+	writel(0x05220bb2, qs + QSCRATCH_HS_PHY_CTRL);
+	usleep_range(2000, 2200);
+
+	/* xHCI 1.0, DBM on, as the stock kernel leaves it */
+	writel(BIT(2) | DBM_EN, qs + QSCRATCH_GENERAL_CFG);
+
+	if (!device_property_read_u32(qcom->dev, "qcom,hsphy-init", &val)) {
+		u32 reg = readl(qs + QSCRATCH_PARAMETER_OVERRIDE_X);
+
+		reg = (reg & ~0x03ffffff) | (val & 0x03ffffff);
+		writel(reg, qs + QSCRATCH_PARAMETER_OVERRIDE_X);
+	}
+
+	/* The RAMs' master clock, which clock gating would otherwise stop */
+	writel(readl(qs + QSCRATCH_CGCTL) | 0x18, qs + QSCRATCH_CGCTL);
+
+	/* Reset the HS PHY so it takes the setup, as downstream does */
+	phycfg = ioremap(base + DWC3_GUSB2PHYCFG(0), 4);
+	if (phycfg) {
+		writel(readl(phycfg) | DWC3_GUSB2PHYCFG_PHYSOFTRST, phycfg);
+		msleep(100);
+		writel(readl(phycfg) & ~DWC3_GUSB2PHYCFG_PHYSOFTRST, phycfg);
+		msleep(100);
+		iounmap(phycfg);
+	}
+
+	qcom->no_vbus_override = true;
+
+	return 0;
+}
+
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
@@ -666,6 +751,12 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		dev_err(dev, "failed to map qscratch region\n");
 		ret = -ENOMEM;
 		goto clk_disable;
+	}
+
+	if (of_device_is_compatible(dev->of_node, "qcom,msm8974-dwc3")) {
+		ret = dwc3_qcom_msm8974_phy_init(qcom, r->start);
+		if (ret)
+			goto clk_disable;
 	}
 
 	ret = dwc3_qcom_setup_irq(qcom, pdev);
