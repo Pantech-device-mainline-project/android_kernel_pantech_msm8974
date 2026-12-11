@@ -78,18 +78,41 @@ static long media_device_get_info(struct media_device *dev, void *arg)
 	return 0;
 }
 
+/*
+ * The ID of @entity as the ENUM ioctls report it: its graph object ID, or its
+ * position in the entity list with legacy_entity_ids.
+ */
+static u32 media_device_entity_uid(struct media_entity *entity)
+{
+	struct media_device *mdev = entity->graph_obj.mdev;
+	struct media_entity *e;
+	u32 n = 0;
+
+	if (!mdev || !mdev->legacy_entity_ids)
+		return media_entity_id(entity);
+
+	media_device_for_each_entity(e, mdev) {
+		n++;
+		if (e == entity)
+			break;
+	}
+	return n;
+}
+
 static struct media_entity *find_entity(struct media_device *mdev, u32 id)
 {
 	struct media_entity *entity;
 	int next = id & MEDIA_ENT_ID_FLAG_NEXT;
+	u32 n = 0;
 
 	id &= ~MEDIA_ENT_ID_FLAG_NEXT;
 
 	media_device_for_each_entity(entity, mdev) {
-		if (((media_entity_id(entity) == id) && !next) ||
-		    ((media_entity_id(entity) > id) && next)) {
+		u32 uid = mdev->legacy_entity_ids ? ++n :
+			  media_entity_id(entity);
+
+		if ((uid == id && !next) || (uid > id && next))
 			return entity;
-		}
 	}
 
 	return NULL;
@@ -106,13 +129,13 @@ static long media_device_enum_entities(struct media_device *mdev, void *arg)
 
 	memset(entd, 0, sizeof(*entd));
 
-	entd->id = media_entity_id(ent);
+	entd->id = media_device_entity_uid(ent);
 	if (ent->name)
 		strscpy(entd->name, ent->name, sizeof(entd->name));
 	entd->type = ent->function;
-	entd->revision = 0;		/* Unused */
+	entd->revision = ent->revision;
 	entd->flags = ent->flags;
-	entd->group_id = 0;		/* Unused */
+	entd->group_id = ent->group_id;
 	entd->pads = ent->num_pads;
 	entd->links = ent->num_links - ent->num_backlinks;
 
@@ -143,7 +166,7 @@ static long media_device_enum_entities(struct media_device *mdev, void *arg)
 static void media_device_kpad_to_upad(const struct media_pad *kpad,
 				      struct media_pad_desc *upad)
 {
-	upad->entity = media_entity_id(kpad->entity);
+	upad->entity = media_device_entity_uid(kpad->entity);
 	upad->index = kpad->index;
 	upad->flags = kpad->flags;
 }
