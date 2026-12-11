@@ -962,6 +962,12 @@ static const struct freq_tbl ftbl_gcc_usb30_mock_utmi_clk[] = {
 	{ }
 };
 
+/* 8974pro runs it at 24 MHz: 48 MHz, halved in the branch */
+static const struct freq_tbl ftbl_gcc_usb30_mock_utmi_clk_pro[] = {
+	F(48000000, P_GPLL0, 12.5, 0, 0),
+	{ }
+};
+
 static struct clk_rcg2 usb30_mock_utmi_clk_src = {
 	.cmd_rcgr = 0x03e8,
 	.hid_width = 5,
@@ -2868,6 +2874,8 @@ static void msm8974_pro_clock_override(void)
 		&gcc_sdcc1_cdccal_sleep_clk.clkr;
 	gcc_msm8974_clocks[GCC_SDCC1_CDCCAL_FF_CLK] =
 		&gcc_sdcc1_cdccal_ff_clk.clkr;
+
+	usb30_mock_utmi_clk_src.freq_tbl = ftbl_gcc_usb30_mock_utmi_clk_pro;
 }
 
 static int gcc_msm8974_probe(struct platform_device *pdev)
@@ -2891,7 +2899,21 @@ static int gcc_msm8974_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return qcom_cc_probe(pdev, &gcc_msm8974_desc);
+	ret = qcom_cc_probe(pdev, &gcc_msm8974_desc);
+	if (ret)
+		return ret;
+
+	/* The divider of the 8974pro mock UTMI branch: 48 MHz / 2 */
+	if (of_device_is_compatible(dev->of_node, "qcom,gcc-msm8974pro") ||
+	    of_device_is_compatible(dev->of_node, "qcom,gcc-msm8974pro-ac")) {
+		struct regmap *regmap = dev_get_regmap(dev, NULL);
+
+		if (regmap)
+			regmap_update_bits(regmap, 0x03d0, GENMASK(19, 16),
+					   1 << 16);
+	}
+
+	return 0;
 }
 
 static struct platform_driver gcc_msm8974_driver = {
