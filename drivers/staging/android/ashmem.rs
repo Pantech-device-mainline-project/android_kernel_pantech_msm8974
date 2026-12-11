@@ -199,8 +199,12 @@ impl MiscDevice for AshmemDev {
             return Err(EINVAL);
         }
 
-        if asma.prot_mask & PROT_WRITE == 0 {
-            vma.try_clear_maywrite().map_err(|_| EPERM)?;
+        // The core no longer lets an mmap hook clear VM_MAYWRITE on a shmem
+        // mapping: refuse a writable mapping here and a later mprotect() to
+        // writable through the vm_ops set below.
+        let deny_write = asma.prot_mask & PROT_WRITE == 0;
+        if deny_write && vma.writable() {
+            return Err(EPERM);
         }
         if asma.prot_mask & PROT_EXEC == 0 {
             vma.try_clear_mayexec().map_err(|_| EPERM)?;
@@ -226,6 +230,10 @@ impl MiscDevice for AshmemDev {
         shmem::zero_setup(vma)?;
 
         shmem::set_file(vma, file.file());
+        if deny_write {
+            // SAFETY: The vma is being set up by this mmap hook.
+            kernel::error::to_result(unsafe { ashmem_vma_deny_write(vma.as_ptr()) })?;
+        }
         Ok(())
     }
 
@@ -549,6 +557,12 @@ impl AshmemInner {
         // index of the first nul-byte in `name`.
         CStr::from_bytes_with_nul(&name[..len_with_nul]).unwrap()
     }
+}
+
+extern "C" {
+    /// Makes the vma of a region its prot mask makes unwritable refuse a later
+    /// mprotect() to writable. Defined in `ashmem_exports.c`.
+    fn ashmem_vma_deny_write(vma: *mut bindings::vm_area_struct) -> c_int;
 }
 
 #[no_mangle]
