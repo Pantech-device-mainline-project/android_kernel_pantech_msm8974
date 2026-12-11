@@ -110,6 +110,15 @@
 	};
 
 	/* OCTA VDDI and VCI switches, vendor octa-vddi/vci-reg-gpio */
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-max-design-microvolt = <4350000>;
+		constant-charge-voltage-max-microvolt = <4352000>;
+		constant-charge-current-max-microamp = <2048000>;
+		precharge-current-microamp = <256000>;
+		charge-term-current-microamp = <128000>;
+	};
+
 	vreg_panel_vddi: regulator-panel-vddi {
 		compatible = "regulator-fixed";
 		regulator-name = "panel-vddi";
@@ -131,6 +140,29 @@
 		enable-active-high;
 		regulator-boot-on;
 		pinctrl-0 = <&panel_vci_en_default>;
+		pinctrl-names = "default";
+	};
+
+	/* Touch AVDD and DVDD switches, vendor GPIO_TOUCH_AVDD/DVDD */
+	vreg_touch_avdd: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-avdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&touch_avdd_en_default>;
+		pinctrl-names = "default";
+	};
+
+	vreg_touch_dvdd: regulator-touch-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-dvdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&touch_dvdd_en_default>;
 		pinctrl-names = "default";
 	};
 };
@@ -173,24 +205,6 @@
 		maximum-speed = "high-speed";
 	};
 
-	mdp_iommu: iommu@fd928000 {
-		compatible = "qcom,msm8974-iommu", "qcom,msm-iommu-v1";
-		ranges = <0 0xfd930000 0x3000>;
-		clocks = <&mmcc MDSS_AHB_CLK>, <&mmcc MDSS_AXI_CLK>;
-		clock-names = "iface", "bus";
-		power-domains = <&mmcc MDSS_GDSC>;
-		qcom,iommu-secure-id = <1>;
-		#address-cells = <1>;
-		#size-cells = <1>;
-		#iommu-cells = <1>;
-
-		iommu-ctx@0 {
-			compatible = "qcom,msm-iommu-v1-ns";
-			reg = <0x0 0x1000>;
-			interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
-		};
-	};
-
 	/* BLSP1 QUP5, not in the SoC dtsi; carries the fuel gauge */
 	blsp1_i2c5: i2c@f9927000 {
 		compatible = "qcom,i2c-qup-v2.1.1";
@@ -206,16 +220,38 @@
 		fuel-gauge@36 {
 			compatible = "maxim,max17058";
 			reg = <0x36>;
+			maxim,double-soc;
+			maxim,rcomp = /bits/ 8 <0x5e>;
+			monitored-battery = <&battery>;
+			power-supplies = <&charger>;
 		};
+	};
+};
+
+&blsp1_i2c2 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "st,stmfts-legacy";
+		reg = <0x49>;
+		interrupts-extended = <&tlmm 61 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&touch_int_default>;
+		pinctrl-names = "default";
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <1920>;
+		avdd-supply = <&vreg_touch_avdd>;
+		vdd-supply = <&vreg_touch_dvdd>;
 	};
 };
 
 &blsp2_i2c5 {
 	status = "okay";
 
-	charger@6b {
+	charger: charger@6b {
 		compatible = "ti,bq24192";
 		reg = <0x6b>;
+		monitored-battery = <&battery>;
 		interrupts-extended = <&pm8941_gpios 9 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&charger_int_default>;
 		pinctrl-names = "default";
@@ -243,12 +279,32 @@
 	};
 };
 
+&imem {
+	reboot-mode {
+		mode-normal = <0x77665501>;
+		mode-bootloader = <0x77665500>;
+		mode-recovery = <0x77665502>;
+	};
+};
+
 &mdss {
 	status = "okay";
 };
 
-&mdp {
-	iommus = <&mdp_iommu 0>;
+/* Venus has no driver here yet: leave its IOMMU off until it does */
+&venus_iommu {
+	status = "disabled";
+};
+
+/* As downstream: the secure MDP context makes TZ set up its page tables */
+&mdp_iommu {
+	ranges = <0 0xfd930000 0x3000>;
+
+	iommu-ctx@1000 {
+		compatible = "qcom,msm-iommu-v1-sec";
+		reg = <0x1000 0x1000>;
+		interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+	};
 };
 
 &mdss_dsi0 {
@@ -519,8 +575,9 @@
 	status = "okay";
 };
 
+/* Charging goes through the BQ24192, not the charger of the PMIC */
 &smbb {
-	status = "okay";
+	status = "disabled";
 };
 
 &tlmm {
@@ -585,6 +642,27 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	touch_avdd_en_default: touch-avdd-en-state {
+		pins = "gpio94";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	touch_dvdd_en_default: touch-dvdd-en-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	touch_int_default: touch-int-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	sdc2_cd_default: sdc2-cd-default-state {
