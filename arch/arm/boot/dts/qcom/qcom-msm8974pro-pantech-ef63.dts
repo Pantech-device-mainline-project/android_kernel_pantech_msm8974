@@ -342,6 +342,10 @@
 	};
 };
 
+&pm8941_vib {
+	status = "okay";
+};
+
 /*
  * CPU frequency scaling. The four Krait cores run from one rail, the
  * buck S5 of the PM8841 with S6 to S8 ganged to it as further phases. The
