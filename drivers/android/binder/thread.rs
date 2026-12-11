@@ -1530,7 +1530,12 @@ impl Thread {
                     self.transaction(cmd, &mut reader)?;
                 }
                 BC_FREE_BUFFER => {
-                    let buffer = self.process.buffer_get(reader.read()?);
+                    // The pointer is a binder_uintptr_t: 64 bits wide on
+                    // 32-bit kernels too.
+                    let ptr = reader.read::<u64>()?;
+                    let buffer = usize::try_from(ptr)
+                        .ok()
+                        .and_then(|ptr| self.process.buffer_get(ptr));
                     if let Some(buffer) = buffer {
                         if buffer.looper_need_return_on_free() {
                             self.inner.lock().looper_need_return = true;
