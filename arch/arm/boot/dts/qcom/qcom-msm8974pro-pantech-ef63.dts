@@ -83,7 +83,32 @@
 		key-home {
 			label = "Home";
 			gpios = <&pm8941_gpios 7 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_HOMEPAGE>;
+			linux,code = <KEY_HOME>;
+			wakeup-source;
+			debounce-interval = <15>;
+		};
+
+		key-camera-snapshot {
+			label = "Camera Snapshot";
+			gpios = <&pm8941_gpios 3 GPIO_ACTIVE_LOW>;
+			/* The codes of the vendor kernel, that its key layout maps */
+			linux,code = <0x2fe>;
+			wakeup-source;
+			debounce-interval = <15>;
+		};
+
+		key-camera-focus {
+			label = "Camera Focus";
+			gpios = <&pm8941_gpios 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_CAMERA_FOCUS>;
+			wakeup-source;
+			debounce-interval = <15>;
+		};
+
+		key-dome {
+			label = "Dome";
+			gpios = <&pm8941_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <251>;
 			wakeup-source;
 			debounce-interval = <15>;
 		};
@@ -153,6 +178,30 @@
 		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		pinctrl-0 = <&touch_avdd_en_default>;
+		pinctrl-names = "default";
+	};
+
+	/* The touch key supplies, vendor TM_1P8_EN and KEY_3P3_EN */
+	vreg_tkey_vddio: regulator-tkey-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "tkey-vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 16 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&tkey_vddio_en_default>;
+		pinctrl-names = "default";
+	};
+
+	vreg_tkey_vdd: regulator-tkey-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "tkey-vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 28 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <64000>;
+		pinctrl-0 = <&tkey_vdd_en_default>;
 		pinctrl-names = "default";
 	};
 
@@ -259,7 +308,25 @@
 	};
 };
 
+/* The touch keys, on the I2C lines the console UART would take for RTS/CTS */
+&blsp2_i2c4 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	touchkey@60 {
+		compatible = "coreriver,tc370";
+		reg = <0x60>;
+		interrupts-extended = <&tlmm 9 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&tkey_int_default>;
+		pinctrl-names = "default";
+		vddio-supply = <&vreg_tkey_vddio>;
+		vdd-supply = <&vreg_tkey_vdd>;
+		linux,keycodes = <KEY_BACK KEY_MENU>;
+	};
+};
+
 &blsp2_uart4 {
+	pinctrl-0 = <&blsp2_uart4_2wire_default>;
 	status = "okay";
 };
 
@@ -294,10 +361,22 @@
 
 &pm8941_gpios {
 	gpio_keys_default: gpio-keys-active-state {
-		pins = "gpio2", "gpio5", "gpio7";
-		function = "normal";
-		bias-pull-up;
-		power-source = <PM8941_GPIO_S3>;
+		pull-up-pins {
+			pins = "gpio2", "gpio5", "gpio6", "gpio7";
+			function = "normal";
+			input-enable;
+			bias-pull-up;
+			power-source = <PM8941_GPIO_S3>;
+		};
+
+		/* Pulled up on the board */
+		no-pull-pins {
+			pins = "gpio3", "gpio4";
+			function = "normal";
+			input-enable;
+			bias-disable;
+			power-source = <PM8941_GPIO_S3>;
+		};
 	};
 
 	charger_int_default: charger-int-state {
@@ -615,6 +694,44 @@
 };
 
 &tlmm {
+	blsp2_uart4_2wire_default: blsp2-uart4-2wire-default-state {
+		tx-pins {
+			pins = "gpio53";
+			function = "blsp_uart10";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rx-pins {
+			pins = "gpio54";
+			function = "blsp_uart10";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	tkey_int_default: tkey-int-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	tkey_vddio_en_default: tkey-vddio-en-state {
+		pins = "gpio16";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	tkey_vdd_en_default: tkey-vdd-en-state {
+		pins = "gpio28";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	sdc1_on: sdc1-on-state {
 		clk-pins {
 			pins = "sdc1_clk";
