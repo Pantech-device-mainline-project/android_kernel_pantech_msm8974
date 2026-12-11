@@ -843,9 +843,7 @@ static int qcom_iommu_sec_ptbl_init(struct device *dev)
 {
 	size_t psize = 0;
 	unsigned int spare = 0;
-	void *cpu_addr;
-	dma_addr_t paddr;
-	unsigned long attrs;
+	void *buf;
 	static bool allocated = false;
 	int ret;
 
@@ -861,27 +859,24 @@ static int qcom_iommu_sec_ptbl_init(struct device *dev)
 
 	dev_info(dev, "iommu sec: pgtable size: %zu\n", psize);
 
-	attrs = DMA_ATTR_NO_KERNEL_MAPPING;
-
-	cpu_addr = dma_alloc_attrs(dev, psize, &paddr, GFP_KERNEL, attrs);
-	if (!cpu_addr) {
-		dev_err(dev, "failed to allocate %zu bytes for pgtable\n",
-			psize);
+	/*
+	 * Linear lowmem, as the downstream driver kmalloc()s it: the TZ of
+	 * MSM8974 never returns from the init call with a buffer from
+	 * dma_alloc_attrs(DMA_ATTR_NO_KERNEL_MAPPING).
+	 */
+	buf = alloc_pages_exact(psize, GFP_KERNEL | __GFP_ZERO);
+	if (!buf)
 		return -ENOMEM;
-	}
 
-	ret = qcom_scm_iommu_secure_ptbl_init(paddr, psize, spare);
+	ret = qcom_scm_iommu_secure_ptbl_init(virt_to_phys(buf), psize, spare);
 	if (ret) {
 		dev_err(dev, "failed to init iommu pgtable (%d)\n", ret);
-		goto free_mem;
+		free_pages_exact(buf, psize);
+		return ret;
 	}
 
 	allocated = true;
 	return 0;
-
-free_mem:
-	dma_free_attrs(dev, psize, cpu_addr, paddr, attrs);
-	return ret;
 }
 
 static int get_asid(const struct device_node *np)
