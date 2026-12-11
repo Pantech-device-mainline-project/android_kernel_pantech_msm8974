@@ -73,6 +73,23 @@ config SERIAL_AMBA_PL011_CONSOLE
 	  your boot loader (lilo or loadlin) about how to pass options to the
 	  kernel at boot time.)
 
+config SERIAL_EARLYCON_RAMCON
+	bool "Early console into a ramoops console zone (debug)"
+	depends on ARM && MMU
+	select SERIAL_CORE
+	select SERIAL_CORE_CONSOLE
+	select SERIAL_EARLYCON
+	help
+	  Write the early console into the console zone of a ramoops
+	  region in the persistent_ram format, so that the next boot reads
+	  it from /sys/fs/pstore. The zImage decompressor marks the same
+	  zone. Only for bringing up boards without a reachable UART.
+
+config SERIAL_EARLYCON_RAMCON_PHYS
+	hex "Physical address of the ramoops console zone"
+	depends on SERIAL_EARLYCON_RAMCON
+	default 0x3e950000
+
 config SERIAL_EARLYCON_SEMIHOST
 	bool "Early console using Arm compatible semihosting"
 	depends on ARM64 || ARM || RISCV

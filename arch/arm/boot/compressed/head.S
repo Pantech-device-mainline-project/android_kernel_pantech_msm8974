@@ -630,7 +630,11 @@ not_relocated:	mov	r0, #0
 		mov	r0, r4
 		mov	r1, sp			@ malloc space above stack
 		add	r2, sp, #MALLOC_SIZE	@ 64k max
+#ifdef CONFIG_SERIAL_EARLYCON_RAMCON
+		mov	r3, r8			@ debug: report the atags/dtb pointer
+#else
 		mov	r3, r7
+#endif
 		bl	decompress_kernel
 
 		get_inflated_image_size	r1, r2, r3
