@@ -88,23 +88,6 @@
 			debounce-interval = <15>;
 		};
 
-		key-camera-snapshot {
-			label = "Camera Snapshot";
-			gpios = <&pm8941_gpios 3 GPIO_ACTIVE_LOW>;
-			/* The codes of the vendor kernel, that its key layout maps */
-			linux,code = <0x2fe>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-
-		key-camera-focus {
-			label = "Camera Focus";
-			gpios = <&pm8941_gpios 4 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_CAMERA_FOCUS>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-
 		key-dome {
 			label = "Dome";
 			gpios = <&pm8941_gpios 6 GPIO_ACTIVE_LOW>;
@@ -321,7 +304,7 @@
 		pinctrl-names = "default";
 		vddio-supply = <&vreg_tkey_vddio>;
 		vdd-supply = <&vreg_tkey_vdd>;
-		linux,keycodes = <KEY_BACK KEY_MENU>;
+		linux,keycodes = <KEY_BACK KEY_MENU KEY_HOME>;
 	};
 };
 
@@ -366,15 +349,6 @@
 			function = "normal";
 			input-enable;
 			bias-pull-up;
-			power-source = <PM8941_GPIO_S3>;
-		};
-
-		/* Pulled up on the board */
-		no-pull-pins {
-			pins = "gpio3", "gpio4";
-			function = "normal";
-			input-enable;
-			bias-disable;
 			power-source = <PM8941_GPIO_S3>;
 		};
 	};
