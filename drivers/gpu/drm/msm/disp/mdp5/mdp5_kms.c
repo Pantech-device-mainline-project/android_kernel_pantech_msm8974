@@ -379,7 +379,9 @@ static int modeset_init_intf(struct mdp5_kms *mdp5_kms,
 static int modeset_init(struct mdp5_kms *mdp5_kms)
 {
 	struct drm_device *dev = mdp5_kms->dev;
+	const struct mdp5_cfg_hw *hw_cfg = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
 	unsigned int num_crtcs;
+	int num_overlays = 0, max_overlays;
 	int i, ret, pi = 0, ci = 0;
 	struct drm_plane *primary[MAX_BASES] = { NULL };
 	struct drm_plane *cursor[MAX_BASES] = { NULL };
@@ -408,6 +410,16 @@ static int modeset_init(struct mdp5_kms *mdp5_kms)
 	num_crtcs = min(num_encoders, mdp5_kms->num_hwmixers);
 
 	/*
+	 * A CRTC blends its primary plane and the planes above it in the
+	 * stages of its mixer: the bottom-most one in the base stage only if
+	 * it covers the whole screen, so count on one stage less. Don't offer
+	 * more overlay planes than the stages can take, or the planes that
+	 * userspace puts on one CRTC fail the atomic check, where fewer planes
+	 * would have it compose the rest itself.
+	 */
+	max_overlays = max(hw_cfg->lm.nb_stages - 2, 0);
+
+	/*
 	 * Construct planes equaling the number of hw pipes, and CRTCs for the
 	 * N encoders set up by the driver. The first N planes become primary
 	 * planes for the CRTCs, with the remainder as overlay planes:
@@ -421,8 +433,13 @@ static int modeset_init(struct mdp5_kms *mdp5_kms)
 			type = DRM_PLANE_TYPE_PRIMARY;
 		else if (hwpipe->caps & MDP_PIPE_CAP_CURSOR)
 			type = DRM_PLANE_TYPE_CURSOR;
-		else
+		else if (num_overlays < max_overlays)
 			type = DRM_PLANE_TYPE_OVERLAY;
+		else
+			continue;
+
+		if (type == DRM_PLANE_TYPE_OVERLAY)
+			num_overlays++;
 
 		plane = mdp5_plane_init(dev, type);
 		if (IS_ERR(plane)) {
