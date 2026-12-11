@@ -703,6 +703,19 @@ config KEYBOARD_XTKBD
 	  To compile this driver as a module, choose M here: the
 	  module will be called xtkbd.
 
+config KEYBOARD_CORERIVER_TC370
+	tristate "Coreriver TC370 touch keys"
+	depends on I2C
+	select NEW_LEDS
+	select LEDS_CLASS
+	help
+	  Say Y here to enable the Coreriver TouchCore TC370 capacitive
+	  touch key controller and its key backlight, as found on the
+	  Pantech VEGA Iron 2.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called coreriver-tc370.
+
 config KEYBOARD_CROS_EC
 	tristate "ChromeOS EC keyboard"
 	select INPUT_MATRIXKMAP
