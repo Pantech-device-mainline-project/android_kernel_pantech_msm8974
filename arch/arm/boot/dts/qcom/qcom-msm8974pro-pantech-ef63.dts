@@ -291,6 +291,10 @@
 	status = "okay";
 };
 
+&gpu {
+	status = "okay";
+};
+
 /* Venus has no driver here yet: leave its IOMMU off until it does */
 &venus_iommu {
 	status = "disabled";
