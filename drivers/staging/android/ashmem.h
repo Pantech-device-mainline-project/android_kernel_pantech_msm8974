@@ -33,6 +33,8 @@ enum {
 #endif
 
 bool is_ashmem_file(struct file *file);
+struct vm_area_struct;
+int ashmem_vma_deny_write(struct vm_area_struct *vma);
 int ashmem_area_name(struct file *file, char *name);
 long ashmem_area_size(struct file *file);
 struct file *ashmem_area_vmfile(struct file *file);
