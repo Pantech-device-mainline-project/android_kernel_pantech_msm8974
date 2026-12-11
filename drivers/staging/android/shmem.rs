@@ -37,12 +37,6 @@ pub(crate) unsafe fn file_set_fpos(file: &LocalFile, pos: Offset) {
     unsafe { (*file.as_ptr()).f_pos = pos };
 }
 
-pub(crate) fn vma_set_anonymous(vma: &VmaNew) {
-    // SAFETY: The `VmaNew` type is only used when the vma is being set up, so this operation is
-    // safe.
-    unsafe { (*vma.as_ptr()).vm_ops = core::ptr::null_mut() };
-}
-
 /// Wrapper around a file that is known to be a shmem file.
 #[derive(Clone)]
 pub(crate) struct ShmemFile {
