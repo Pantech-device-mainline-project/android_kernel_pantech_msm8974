@@ -23,7 +23,8 @@
  * and flash modes by the LED driver, and runs at half the current given
  * in the device tree.
  */
-#define LED_SET_TORCH_MODE(on)	qpnp_set_flash_mode(on)
+/* The torch mode of the PM8941 flash, which has no driver here */
+#define LED_SET_TORCH_MODE(on)	do { } while (0)
 #define LED_CURRENT(c)		((c) / 2)
 
 extern int32_t msm_led_torch_create_classdev(struct platform_device *pdev,

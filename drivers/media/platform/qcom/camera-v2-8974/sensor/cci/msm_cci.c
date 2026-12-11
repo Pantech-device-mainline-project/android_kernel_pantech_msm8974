@@ -647,14 +647,6 @@ ERROR:
 	return rc;
 }
 
-static int msm_cci_subdev_g_chip_ident(struct v4l2_subdev *sd,
-			struct v4l2_dbg_chip_ident *chip)
-{
-	BUG_ON(!chip);
-	chip->ident = V4L2_IDENT_CCI;
-	chip->revision = 0;
-	return 0;
-}
 
 static struct msm_cam_clk_info cci_clk_info[] = {
 	{"camss_top_ahb_clk", -1},
@@ -910,7 +902,6 @@ static long msm_cci_subdev_ioctl(struct v4l2_subdev *sd,
 }
 
 static struct v4l2_subdev_core_ops msm_cci_subdev_core_ops = {
-	.g_chip_ident = &msm_cci_subdev_g_chip_ident,
 	.ioctl = &msm_cci_subdev_ioctl,
 	.interrupt_service_routine = msm_cci_irq_routine,
 };
@@ -946,10 +937,17 @@ static int32_t msm_cci_init_gpio_params(struct cci_device *cci_dev)
 	int32_t rc = 0, i = 0;
 	uint32_t *val_array = NULL;
 	uint8_t tbl_size = 0;
+	int n_gpios;
 	struct device_node *of_node = cci_dev->pdev->dev.of_node;
 	struct gpio *gpio_tbl = NULL;
 
-	cci_dev->cci_gpio_tbl_size = tbl_size = of_gpio_count(of_node);
+	n_gpios = of_gpio_count(of_node);
+	if (n_gpios <= 0) {
+		/* The CCI and MCLK pins are muxed through pinctrl instead */
+		cci_dev->cci_gpio_tbl_size = 0;
+		return 0;
+	}
+	cci_dev->cci_gpio_tbl_size = tbl_size = n_gpios;
 	CDBG("%s gpio count %d\n", __func__, tbl_size);
 	if (!tbl_size) {
 		pr_err("%s:%d gpio count 0\n", __func__, __LINE__);
@@ -1177,11 +1175,15 @@ static int __devinit msm_cci_probe(struct platform_device *pdev)
 	msm_cci_init_cci_params(new_cci_dev);
 	msm_cci_init_clk_params(new_cci_dev);
 	msm_cci_init_gpio_params(new_cci_dev);
+	/*
+	 * The children may probe as soon as they are added, and they look
+	 * the CCI up: publish it first.
+	 */
+	new_cci_dev->cci_state = CCI_STATE_DISABLED;
+	g_cci_subdev = &new_cci_dev->msm_sd.sd;
 	rc = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
 	if (rc)
 		pr_err("%s: failed to add child nodes, rc=%d\n", __func__, rc);
-	new_cci_dev->cci_state = CCI_STATE_DISABLED;
-	g_cci_subdev = &new_cci_dev->msm_sd.sd;
 	CDBG("%s cci subdev %pK\n", __func__, &new_cci_dev->msm_sd.sd);
 	CDBG("%s line %d\n", __func__, __LINE__);
 	return 0;
@@ -1194,7 +1196,7 @@ cci_no_resource:
 	return 0;
 }
 
-static int __exit msm_cci_exit(struct platform_device *pdev)
+static int msm_cci_exit(struct platform_device *pdev)
 {
 	struct v4l2_subdev *subdev = platform_get_drvdata(pdev);
 	struct cci_device *cci_dev =
@@ -1202,6 +1204,11 @@ static int __exit msm_cci_exit(struct platform_device *pdev)
 	release_mem_region(cci_dev->mem->start, resource_size(cci_dev->mem));
 	kfree(cci_dev);
 	return 0;
+}
+
+static void msm_cci_exit_void(struct platform_device *pdev)
+{
+	msm_cci_exit(pdev);
 }
 
 static const struct of_device_id msm_cci_dt_match[] = {
@@ -1213,8 +1220,9 @@ MODULE_DEVICE_TABLE(of, msm_cci_dt_match);
 
 static struct platform_driver cci_driver = {
 	.probe = msm_cci_probe,
-	.remove = msm_cci_exit,
+	.remove = msm_cci_exit_void,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = MSM_CCI_DRV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = msm_cci_dt_match,

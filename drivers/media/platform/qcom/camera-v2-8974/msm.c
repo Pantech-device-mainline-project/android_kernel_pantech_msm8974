@@ -290,8 +290,8 @@ static inline int __msm_sd_register_subdev(struct v4l2_subdev *sd)
 	}
 
 #if defined(CONFIG_MEDIA_CONTROLLER)
-	sd->entity.info.v4l.major = VIDEO_MAJOR;
-	sd->entity.info.v4l.minor = vdev->minor;
+	sd->entity.info.dev.major = VIDEO_MAJOR;
+	sd->entity.info.dev.minor = vdev->minor;
 	sd->entity.name = video_device_node_name(vdev);
 #endif
 	sd->devnode = vdev;
@@ -519,8 +519,8 @@ static int __msm_close_destry_session_notify_apps(void *d1, void *d2)
 	return 0;
 }
 
-static long msm_private_ioctl(struct file *file, void *fh,
-	bool valid_prio, int cmd, void *arg)
+static long __msm_private_ioctl(struct file *file, void *fh,
+	bool valid_prio, unsigned int cmd, void *arg)
 {
 	int rc = 0;
 	struct msm_v4l2_event_data *event_data;
@@ -598,8 +598,64 @@ static long msm_private_ioctl(struct file *file, void *fh,
 	return rc;
 }
 
+/*
+ * The daemon is built against a struct v4l2_event with a 32-bit timespec,
+ * and its private ioctls carry the size of that struct in their numbers.
+ * The kernel struct has a 64-bit timestamp now, so those numbers differ
+ * from the ones msm.c is built with; VIDIOC_DQEVENT gets the same treatment
+ * from the core (VIDIOC_DQEVENT_TIME32).
+ */
+#define MSM_CAM_IOCTL_TIME32(cmd) \
+	_IOC(_IOC_DIR(cmd), _IOC_TYPE(cmd), _IOC_NR(cmd), \
+	     sizeof(struct v4l2_event_time32))
+
+static bool msm_is_event_ioctl_time32(unsigned int cmd, unsigned int *native)
+{
+	static const unsigned int cmds[] = {
+		MSM_CAM_V4L2_IOCTL_NOTIFY,
+		MSM_CAM_V4L2_IOCTL_NOTIFY_META,
+		MSM_CAM_V4L2_IOCTL_CMD_ACK,
+		MSM_CAM_V4L2_IOCTL_NOTIFY_ERROR,
+	};
+	int i;
+
+	if (sizeof(struct v4l2_event_time32) == sizeof(struct v4l2_event))
+		return false;
+
+	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
+		if (cmd == MSM_CAM_IOCTL_TIME32(cmds[i])) {
+			*native = cmds[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+static long msm_private_ioctl(struct file *file, void *fh,
+	bool valid_prio, unsigned int cmd, void *arg)
+{
+	struct v4l2_event_time32 *ev32 = arg;
+	struct v4l2_event ev;
+	unsigned int native;
+
+	if (!msm_is_event_ioctl_time32(cmd, &native))
+		return __msm_private_ioctl(file, fh, valid_prio, cmd, arg);
+
+	memset(&ev, 0, sizeof(ev));
+	ev.type = ev32->type;
+	memcpy(&ev.u, &ev32->u, sizeof(ev.u));
+	ev.pending = ev32->pending;
+	ev.sequence = ev32->sequence;
+	ev.timestamp.tv_sec = ev32->timestamp.tv_sec;
+	ev.timestamp.tv_nsec = ev32->timestamp.tv_nsec;
+	ev.id = ev32->id;
+	memcpy(ev.reserved, ev32->reserved, sizeof(ev.reserved));
+
+	return __msm_private_ioctl(file, fh, valid_prio, native, &ev);
+}
+
 static int msm_unsubscribe_event(struct v4l2_fh *fh,
-	struct v4l2_event_subscription *sub)
+	const struct v4l2_event_subscription *sub)
 {
 	int rc = v4l2_event_unsubscribe(fh, sub);
 	if (rc == 0)
@@ -608,9 +664,9 @@ static int msm_unsubscribe_event(struct v4l2_fh *fh,
 }
 
 static int msm_subscribe_event(struct v4l2_fh *fh,
-	struct v4l2_event_subscription *sub)
+	const struct v4l2_event_subscription *sub)
 {
-	int rc = v4l2_event_subscribe(fh, sub, 5);
+	int rc = v4l2_event_subscribe(fh, sub, 5, NULL);
 	if (rc == 0)
 		atomic_set(&serv_running, 1);
 	return rc;
@@ -622,7 +678,7 @@ static const struct v4l2_ioctl_ops g_msm_ioctl_ops = {
 	.vidioc_default = msm_private_ioctl,
 };
 
-static unsigned int msm_poll(struct file *f,
+static __poll_t msm_poll(struct file *f,
 	struct poll_table_struct *pll_table)
 {
 	int rc = 0;
@@ -806,7 +862,7 @@ static struct v4l2_file_operations msm_fops = {
 	.open   = msm_open,
 	.poll   = msm_poll,
 	.release = msm_close,
-	.ioctl   = video_ioctl2,
+	.unlocked_ioctl = video_ioctl2,
 };
 
 struct msm_stream *msm_get_stream(unsigned int session_id,
@@ -968,6 +1024,10 @@ static int __devinit msm_probe(struct platform_device *pdev)
 	strlcpy(msm_v4l2_dev->mdev->model, MSM_CONFIGURATION_NAME,
 			sizeof(msm_v4l2_dev->mdev->model));
 	msm_v4l2_dev->mdev->dev = &(pdev->dev);
+	/* The media core needs its lists set up before registration */
+	media_device_init(msm_v4l2_dev->mdev);
+	/* The daemon and the HAL walk the entity IDs one by one */
+	msm_v4l2_dev->mdev->legacy_entity_ids = true;
 
 	rc = media_device_register(msm_v4l2_dev->mdev);
 	if (WARN_ON(rc < 0))
@@ -977,7 +1037,7 @@ static int __devinit msm_probe(struct platform_device *pdev)
 			0, NULL, 0)) < 0))
 		goto entity_fail;
 
-	pvdev->vdev->entity.type = MEDIA_ENT_T_DEVNODE_V4L;
+	pvdev->vdev->entity.function = MEDIA_ENT_T_DEVNODE_V4L;
 	pvdev->vdev->entity.group_id = QCAMERA_VNODE_GROUP_ID;
 #endif
 
@@ -995,6 +1055,7 @@ static int __devinit msm_probe(struct platform_device *pdev)
 	pvdev->vdev->ioctl_ops = &g_msm_ioctl_ops;
 	pvdev->vdev->minor     = -1;
 	pvdev->vdev->vfl_type  = VFL_TYPE_GRABBER;
+	pvdev->vdev->device_caps = V4L2_CAP_STREAMING | V4L2_CAP_VIDEO_CAPTURE;
 	rc = video_register_device(pvdev->vdev,
 		VFL_TYPE_GRABBER, -1);
 	if (WARN_ON(rc < 0))
@@ -1035,13 +1096,15 @@ video_fail:
 	kzfree(pvdev);
 pvdev_fail:
 	kzfree(msm_v4l2_dev);
+	msm_v4l2_dev = NULL;
 probe_end:
 	return rc;
 }
 
 static const struct of_device_id msm_dt_match[] = {
 	{.compatible = "qcom,msm-cam"},
-}
+	{ }
+};
 
 MODULE_DEVICE_TABLE(of, msm_dt_match);
 

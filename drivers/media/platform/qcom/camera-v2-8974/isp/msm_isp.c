@@ -16,6 +16,8 @@
 #include <linux/module.h>
 #include <linux/proc_fs.h>
 #include <linux/debugfs.h>
+#include <linux/interconnect.h>
+#include <linux/msm-bus.h>
 #include <linux/videodev2.h>
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-device.h>
@@ -29,7 +31,6 @@
 #include "msm_isp_stats_util.h"
 #include "msm_sd.h"
 #include "msm_isp40.h"
-#include "msm_isp32.h"
 
 static struct msm_sd_req_vb2_q vfe_vb2_ops;
 
@@ -38,21 +39,17 @@ static const struct of_device_id msm_vfe_dt_match[] = {
 		.compatible = "qcom,vfe40",
 		.data = &vfe40_hw_info,
 	},
-	{
-		.compatible = "qcom,vfe32",
-		.data = &vfe32_hw_info,
-	},
 	{}
 };
 
 MODULE_DEVICE_TABLE(of, msm_vfe_dt_match);
 
 static const struct platform_device_id msm_vfe_dev_id[] = {
-	{"msm_vfe32", (kernel_ulong_t) &vfe32_hw_info},
 	{}
 };
 
 static struct msm_isp_buf_mgr vfe_buf_mgr;
+static bool vfe0_registered;
 
 static int __devinit vfe_probe(struct platform_device *pdev)
 {
@@ -95,14 +92,29 @@ static int __devinit vfe_probe(struct platform_device *pdev)
 	}
 	ISP_DBG("%s: device id = %d\n", __func__, pdev->id);
 
+	/*
+	 * Userspace numbers the VFEs in the order their subdevices come in
+	 * the media device, and routes the ISPIF to the VFE of that number:
+	 * register VFE0 first, or a single VFE stream goes to the wrong one.
+	 */
+	if (pdev->id > 0 && !vfe0_registered) {
+		kfree(vfe_dev);
+		return -EPROBE_DEFER;
+	}
+
 	vfe_dev->pdev = pdev;
-	msm_isp_register_vfe(vfe_dev);
 	rc = vfe_dev->hw_info->vfe_ops.core_ops.get_platform_data(vfe_dev);
 	if (rc < 0) {
-		pr_err("%s: failed to get platform resources\n", __func__);
+		/* The IOMMU contexts may come later: let the probe be retried */
+		if (rc != -EPROBE_DEFER)
+			pr_err("%s: failed to get platform resources\n",
+				__func__);
+		if (vfe_dev->fs_vfe)
+			regulator_put(vfe_dev->fs_vfe);
 		kfree(vfe_dev);
-		return -ENOMEM;
+		return rc;
 	}
+	msm_isp_register_vfe(vfe_dev);
 
 	INIT_LIST_HEAD(&vfe_dev->tasklet_q);
 	tasklet_init(&vfe_dev->vfe_tasklet,
@@ -124,7 +136,7 @@ static int __devinit vfe_probe(struct platform_device *pdev)
 	spin_lock_init(&vfe_dev->shared_data_lock);
 	spin_lock_init(&vfe_dev->cfg_flag_lock);
 	media_entity_init(&vfe_dev->subdev.sd.entity, 0, NULL, 0);
-	vfe_dev->subdev.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	vfe_dev->subdev.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	vfe_dev->subdev.sd.entity.group_id = MSM_CAMERA_SUBDEV_VFE;
 	vfe_dev->subdev.sd.entity.name = pdev->name;
 	vfe_dev->subdev.close_seq = MSM_SD_CLOSE_1ST_CATEGORY | 0x2;
@@ -148,6 +160,12 @@ static int __devinit vfe_probe(struct platform_device *pdev)
 	vfe_dev->buf_mgr->ops->register_ctx(vfe_dev->buf_mgr,
 		&vfe_dev->iommu_ctx[0], vfe_dev->hw_info->num_iommu_ctx);
 	vfe_dev->vfe_open_cnt = 0;
+
+	/* The bandwidth manager of the ISP votes on the path of the VFE */
+	camv2_bus_add_path("msm_camera_isp",
+			   devm_of_icc_get(&pdev->dev, NULL));
+	if (pdev->id == 0)
+		vfe0_registered = true;
 end:
 	return rc;
 }
@@ -155,6 +173,7 @@ end:
 static struct platform_driver vfe_driver = {
 	.probe = vfe_probe,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = "msm_vfe",
 		.owner = THIS_MODULE,
 		.of_match_table = msm_vfe_dt_match,

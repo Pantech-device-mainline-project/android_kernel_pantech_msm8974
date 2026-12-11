@@ -16,6 +16,8 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/platform_device.h>
+#include <linux/interconnect.h>
+#include <linux/msm-bus.h>
 #include <mach/board.h>
 #include <linux/of.h>
 #include <linux/fs.h>
@@ -160,7 +162,7 @@ static int msm_jpeg_init_dev(struct platform_device *pdev)
 	snprintf(devname, sizeof(devname), "%s%d", MSM_JPEG_NAME, pdev->id);
 
 	rc = __msm_jpeg_init(msm_jpeg_device_p);
-	if (rc < -1) {
+	if (rc < 0) {
 		JPEG_PR_ERR("%s: initialization failed\n", __func__);
 		goto fail;
 	}
@@ -179,7 +181,7 @@ static int msm_jpeg_init_dev(struct platform_device *pdev)
 
 	if (!msm_jpeg_device_p->msm_jpeg_class) {
 		msm_jpeg_device_p->msm_jpeg_class =
-				class_create(THIS_MODULE, devname);
+				class_create(devname);
 		if (IS_ERR(msm_jpeg_device_p->msm_jpeg_class)) {
 			rc = PTR_ERR(msm_jpeg_device_p->msm_jpeg_class);
 			JPEG_PR_ERR("%s: create device class failed\n",
@@ -210,7 +212,13 @@ static int msm_jpeg_init_dev(struct platform_device *pdev)
 		goto fail_4;
 	}
 
-	platform_set_drvdata(pdev, &msm_jpeg_device_p);
+	platform_set_drvdata(pdev, msm_jpeg_device_p);
+
+	/*
+	 * The bandwidth the JPEG cores vote on opening, through the "msm_jpeg"
+	 * client they share, goes to the path of the first one.
+	 */
+	camv2_bus_add_path("msm_jpeg", devm_of_icc_get(&pdev->dev, NULL));
 
 	JPEG_DBG("%s %s%d: success\n", __func__, MSM_JPEG_NAME, pdev->id);
 
@@ -270,10 +278,16 @@ static const struct of_device_id msm_jpeg_dt_match[] = {
 
 MODULE_DEVICE_TABLE(of, msm_jpeg_dt_match);
 
+static void __msm_jpeg_remove_void(struct platform_device *dev)
+{
+	__msm_jpeg_remove(dev);
+}
+
 static struct platform_driver msm_jpeg_driver = {
 	.probe	= __msm_jpeg_probe,
-	.remove = __msm_jpeg_remove,
+	.remove = __msm_jpeg_remove_void,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = "msm_jpeg",
 		.owner = THIS_MODULE,
 		.of_match_table = msm_jpeg_dt_match,

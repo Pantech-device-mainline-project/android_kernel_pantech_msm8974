@@ -160,9 +160,10 @@ int32_t ois_i2c_act_write(uint8_t data1, uint8_t data2)
 	return ret;
 }
 
-static int32_t msm_ois_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int32_t msm_ois_i2c_probe(struct i2c_client *client)
 {
+	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+
 	int rc = 0;
 	struct msm_ois_ctrl_t *act_ctrl_t = NULL;
 	CDBG("Enter\n");
@@ -192,7 +193,7 @@ static int32_t msm_ois_i2c_probe(struct i2c_client *client,
 	v4l2_set_subdevdata(&act_ctrl_t->msm_sd.sd, act_ctrl_t);
 	act_ctrl_t->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	media_entity_init(&act_ctrl_t->msm_sd.sd.entity, 0, NULL, 0);
-	act_ctrl_t->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	act_ctrl_t->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	act_ctrl_t->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_OIS;
 	msm_sd_register(&act_ctrl_t->msm_sd);
 	CDBG("succeeded\n");
@@ -260,7 +261,7 @@ static int32_t msm_ois_platform_probe(struct platform_device *pdev)
 	snprintf(msm_ois_t.msm_sd.sd.name,
 		ARRAY_SIZE(msm_ois_t.msm_sd.sd.name), "msm_ois");
 	media_entity_init(&msm_ois_t.msm_sd.sd.entity, 0, NULL, 0);
-	msm_ois_t.msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	msm_ois_t.msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	msm_ois_t.msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_OIS;
 	msm_sd_register(&msm_ois_t.msm_sd);
 

@@ -791,8 +791,10 @@ static struct v4l2_subdev_ops msm_eeprom_subdev_ops = {
 	.core = &msm_eeprom_subdev_core_ops,
 };
 
-int32_t msm_eeprom_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *id) {
+int32_t msm_eeprom_i2c_probe(struct i2c_client *client)
+{
+	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+
 	int rc = 0;
 	int32_t j = 0;
 	uint32_t temp = 0;
@@ -897,7 +899,7 @@ int32_t msm_eeprom_i2c_probe(struct i2c_client *client,
 	e_ctrl->msm_sd.sd.internal_ops = &msm_eeprom_internal_ops;
 	e_ctrl->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	media_entity_init(&e_ctrl->msm_sd.sd.entity, 0, NULL, 0);
-	e_ctrl->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	e_ctrl->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	e_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_EEPROM;
 	msm_sd_register(&e_ctrl->msm_sd);
 	e_ctrl->is_supported = 1;
@@ -1106,7 +1108,7 @@ static int msm_eeprom_spi_setup(struct spi_device *spi)
 	e_ctrl->msm_sd.sd.internal_ops = &msm_eeprom_internal_ops;
 	e_ctrl->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	media_entity_init(&e_ctrl->msm_sd.sd.entity, 0, NULL, 0);
-	e_ctrl->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	e_ctrl->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	e_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_EEPROM;
 	msm_sd_register(&e_ctrl->msm_sd);
 	e_ctrl->is_supported = 1;
@@ -1137,7 +1139,7 @@ static int msm_eeprom_spi_probe(struct spi_device *spi)
 	spi_setup(spi);
 
 	irq = spi->irq;
-	cs = spi->chip_select;
+	cs = spi_get_chipselect(spi, 0);
 	cpha = (spi->mode & SPI_CPHA) ? 1 : 0;
 	cpol = (spi->mode & SPI_CPOL) ? 1 : 0;
 	cs_high = (spi->mode & SPI_CS_HIGH) ? 1 : 0;
@@ -1174,7 +1176,7 @@ static int32_t msm_eeprom_spi_remove(struct spi_device *sdev)
 	return 0;
 }
 
-static int32_t msm_eeprom_platform_probe(struct platform_device *pdev)
+static int32_t __msm_eeprom_platform_probe(struct platform_device *pdev)
 {
 	int32_t rc = 0;
 	int32_t j = 0;
@@ -1328,7 +1330,7 @@ static int32_t msm_eeprom_platform_probe(struct platform_device *pdev)
 	snprintf(e_ctrl->msm_sd.sd.name,
 		ARRAY_SIZE(e_ctrl->msm_sd.sd.name), "msm_eeprom");
 	media_entity_init(&e_ctrl->msm_sd.sd.entity, 0, NULL, 0);
-	e_ctrl->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	e_ctrl->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	e_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_EEPROM;
 	msm_sd_register(&e_ctrl->msm_sd);
 
@@ -1348,6 +1350,16 @@ board_free:
 cciclient_free:
 	kfree(e_ctrl->i2c_client.cci_client);
 	kfree(e_ctrl);
+	return rc;
+}
+
+static int32_t msm_eeprom_platform_probe(struct platform_device *pdev)
+{
+	int32_t rc;
+
+	mutex_lock(&msm_camera_probe_power_lock);
+	rc = __msm_eeprom_platform_probe(pdev);
+	mutex_unlock(&msm_camera_probe_power_lock);
 	return rc;
 }
 
@@ -1384,13 +1396,18 @@ static const struct of_device_id msm_eeprom_dt_match[] = {
 
 MODULE_DEVICE_TABLE(of, msm_eeprom_dt_match);
 
+static void msm_eeprom_platform_remove_void(struct platform_device *dev)
+{
+	msm_eeprom_platform_remove(dev);
+}
+
 static struct platform_driver msm_eeprom_platform_driver = {
 	.driver = {
 		.name = "qcom,eeprom",
 		.owner = THIS_MODULE,
 		.of_match_table = msm_eeprom_dt_match,
 	},
-	.remove = __devexit_p(msm_eeprom_platform_remove),
+	.remove = msm_eeprom_platform_remove_void,
 };
 
 static const struct i2c_device_id msm_eeprom_i2c_id[] = {
@@ -1398,14 +1415,24 @@ static const struct i2c_device_id msm_eeprom_i2c_id[] = {
 	{ }
 };
 
+static void msm_eeprom_i2c_remove_void(struct i2c_client *dev)
+{
+	msm_eeprom_i2c_remove(dev);
+}
+
 static struct i2c_driver msm_eeprom_i2c_driver = {
 	.id_table = msm_eeprom_i2c_id,
 	.probe  = msm_eeprom_i2c_probe,
-	.remove = __devexit_p(msm_eeprom_i2c_remove),
+	.remove = msm_eeprom_i2c_remove_void,
 	.driver = {
 		.name = "msm_eeprom",
 	},
 };
+
+static void msm_eeprom_spi_remove_void(struct spi_device *dev)
+{
+	msm_eeprom_spi_remove(dev);
+}
 
 static struct spi_driver msm_eeprom_spi_driver = {
 	.driver = {
@@ -1414,7 +1441,7 @@ static struct spi_driver msm_eeprom_spi_driver = {
 		.of_match_table = msm_eeprom_dt_match,
 	},
 	.probe = msm_eeprom_spi_probe,
-	.remove = __devexit_p(msm_eeprom_spi_remove),
+	.remove = msm_eeprom_spi_remove_void,
 };
 
 static int __init msm_eeprom_init_module(void)

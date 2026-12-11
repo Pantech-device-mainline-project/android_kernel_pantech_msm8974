@@ -27,9 +27,9 @@
 #include <media/v4l2-event.h>
 #include <media/v4l2-mediabus.h>
 #include <media/videobuf2-dma-contig.h>
-#include <media/videobuf2-msm-mem.h>
 #include <media/msmb_camera.h>
 #include <media/videobuf2-core.h>
+#include <media/videobuf2-v4l2.h>
 #include "msm.h"
 #include "msm_sd.h"
 
@@ -39,7 +39,7 @@ struct msm_vb2_buffer {
 	 * because both v4l2 frameworks and driver directly
 	 * cast msm_vb2_buffer to a vb2_buf.
 	 */
-	struct vb2_buffer vb2_buf;
+	struct vb2_v4l2_buffer vb2_v4l2_buf;
 	struct list_head list;
 	int in_freeq;
 };

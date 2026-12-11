@@ -27,7 +27,6 @@
 #include <media/v4l2-event.h>
 #include <media/v4l2-mediabus.h>
 #include <media/videobuf2-dma-contig.h>
-#include <media/videobuf2-msm-mem.h>
 #include <media/msmb_camera.h>
 
 #define MSM_POST_EVT_TIMEOUT 5000

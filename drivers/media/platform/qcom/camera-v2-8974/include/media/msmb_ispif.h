@@ -65,7 +65,12 @@ enum msm_ispif_csid {
 	CSID1,
 	CSID2,
 	CSID3,
+#ifdef __KERNEL__
+	/* CSID_MAX is a clocksource id in the kernel */
+	MSM_ISPIF_CSID_MAX
+#else
 	CSID_MAX
+#endif
 };
 
 struct msm_ispif_params_entry {
