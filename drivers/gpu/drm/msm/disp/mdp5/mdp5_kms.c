@@ -410,14 +410,15 @@ static int modeset_init(struct mdp5_kms *mdp5_kms)
 	num_crtcs = min(num_encoders, mdp5_kms->num_hwmixers);
 
 	/*
-	 * A CRTC blends its primary plane and the planes above it in the
-	 * stages of its mixer: the bottom-most one in the base stage only if
-	 * it covers the whole screen, so count on one stage less. Don't offer
-	 * more overlay planes than the stages can take, or the planes that
-	 * userspace puts on one CRTC fail the atomic check, where fewer planes
-	 * would have it compose the rest itself.
+	 * A CRTC blends its planes in the stages of its mixer, from the base
+	 * stage up: nb_stages counts the unused stage too, and the base stage
+	 * takes a plane only if it covers the whole screen, so count on
+	 * nb_stages - 2 planes. Don't offer more overlay planes than that
+	 * leaves beside the primary one, or the planes that userspace puts on
+	 * one CRTC fail the atomic check, where fewer planes would have it
+	 * compose the rest itself.
 	 */
-	max_overlays = max(hw_cfg->lm.nb_stages - 2, 0);
+	max_overlays = max(hw_cfg->lm.nb_stages - 3, 0);
 
 	/*
 	 * Construct planes equaling the number of hw pipes, and CRTCs for the

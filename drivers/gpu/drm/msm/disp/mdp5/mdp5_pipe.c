@@ -119,6 +119,32 @@ int mdp5_pipe_assign(struct drm_atomic_commit *s, struct drm_plane *plane,
 	return 0;
 }
 
+/*
+ * Forget a hwpipe that the plane state names but the global state does not
+ * give to the plane: releasing it would fail the check, as would every
+ * check after it, and the plane must get one of its own anyway.
+ */
+int mdp5_pipe_check_owner(struct drm_atomic_commit *s, struct drm_plane *plane,
+			  struct mdp5_hw_pipe **hwpipe)
+{
+	struct mdp5_global_state *state;
+
+	if (!*hwpipe)
+		return 0;
+
+	state = mdp5_get_global_state(s);
+	if (IS_ERR(state))
+		return PTR_ERR(state);
+
+	if (state->hwpipe.hwpipe_to_plane[(*hwpipe)->idx] != plane) {
+		drm_dbg_atomic(s->dev, "%s: %s is not assigned to it\n",
+			       plane->name, (*hwpipe)->name);
+		*hwpipe = NULL;
+	}
+
+	return 0;
+}
+
 int mdp5_pipe_release(struct drm_atomic_commit *s, struct mdp5_hw_pipe *hwpipe)
 {
 	struct msm_drm_private *priv = s->dev->dev_private;
