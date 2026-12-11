@@ -28,6 +28,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/slab.h>
+#include <linux/smp.h>
 #include <linux/spinlock.h>
 
 #include "arm-smmu.h"
@@ -443,6 +444,30 @@ static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
 	qcom_iommu_unhalt(qcom_iommu);
 }
 
+/*
+ * The MSM8974 TZ hangs in the secure config call of an SMMU when the calls
+ * for its secure page table came from another CPU: keep all of them on
+ * CPU0, where downstream makes them while it still probes on CPU0 alone.
+ */
+struct qcom_iommu_sec_cfg {
+	u32 sec_id;
+	u32 spare;
+};
+
+static int qcom_iommu_restore_sec_cfg_cpu0(void *data)
+{
+	struct qcom_iommu_sec_cfg *cfg = data;
+
+	return qcom_scm_restore_sec_cfg(cfg->sec_id, cfg->spare);
+}
+
+static int qcom_iommu_restore_sec_cfg(u32 sec_id, u32 spare)
+{
+	struct qcom_iommu_sec_cfg cfg = { .sec_id = sec_id, .spare = spare };
+
+	return smp_call_on_cpu(0, qcom_iommu_restore_sec_cfg_cpu0, &cfg, false);
+}
+
 static int qcom_iommu_init_domain(struct iommu_domain *domain,
 				  struct qcom_iommu_dev *qcom_iommu,
 				  struct device *dev)
@@ -486,7 +511,7 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
 
 		if (!qcom_iommu->non_secure && !ctx->secure_init) {
-			ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, ctx->asid);
+			ret = qcom_iommu_restore_sec_cfg(qcom_iommu->sec_id, ctx->asid);
 			if (ret) {
 				dev_err(qcom_iommu->dev, "secure init failed: %d\n", ret);
 				goto out_clear_iommu;
@@ -839,8 +864,9 @@ static const struct iommu_ops qcom_iommu_ops = {
 	}
 };
 
-static int qcom_iommu_sec_ptbl_init(struct device *dev)
+static int qcom_iommu_sec_ptbl_init_cpu0(void *data)
 {
+	struct device *dev = data;
 	size_t psize = 0;
 	unsigned int spare = 0;
 	void *buf;
@@ -877,6 +903,11 @@ static int qcom_iommu_sec_ptbl_init(struct device *dev)
 
 	allocated = true;
 	return 0;
+}
+
+static int qcom_iommu_sec_ptbl_init(struct device *dev)
+{
+	return smp_call_on_cpu(0, qcom_iommu_sec_ptbl_init_cpu0, dev, false);
 }
 
 static int get_asid(const struct device_node *np)
@@ -1146,7 +1177,7 @@ static int __maybe_unused qcom_iommu_resume(struct device *dev)
 		if (ret)
 			return ret;
 	} else if (dev->pm_domain) {
-		ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
+		ret = qcom_iommu_restore_sec_cfg(qcom_iommu->sec_id, 0);
 		if (ret)
 			return ret;
 	}
