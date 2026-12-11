@@ -11,6 +11,9 @@
 
 enum fixed_addresses {
 	FIX_EARLYCON_MEM_BASE,
+#ifdef CONFIG_SERIAL_EARLYCON_RAMCON
+	FIX_EARLYCON_MEM_END = FIX_EARLYCON_MEM_BASE + 23,
+#endif
 	__end_of_permanent_fixed_addresses,
 
 	FIX_KMAP_BEGIN = __end_of_permanent_fixed_addresses,
