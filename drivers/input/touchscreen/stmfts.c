@@ -903,8 +903,38 @@ static int stmfts_suspend(struct device *dev)
 static int stmfts_resume(struct device *dev)
 {
 	struct stmfts_data *sdata = dev_get_drvdata(dev);
+	int err;
 
-	return stmfts_power_on(sdata);
+	err = stmfts_power_on(sdata);
+	if (err)
+		return err;
+
+	/*
+	 * Powering on leaves the controller asleep with sensing off: wake it
+	 * and sense again if the touchscreen is in use, as opening it did.
+	 */
+	guard(mutex)(&sdata->mutex);
+
+	if (!sdata->running)
+		return 0;
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_OUT);
+	if (err)
+		return err;
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_MS_MT_SENSE_ON);
+	if (err)
+		return err;
+
+	if (sdata->hover_enabled &&
+	    i2c_smbus_write_byte(sdata->client, STMFTS_SS_HOVER_SENSE_ON))
+		dev_warn(dev, "failed to enable hover\n");
+
+	if (sdata->use_key &&
+	    i2c_smbus_write_byte(sdata->client, STMFTS_MS_KEY_SENSE_ON))
+		dev_warn(dev, "failed to enable touchkey\n");
+
+	return 0;
 }
 
 static const struct dev_pm_ops stmfts_pm_ops = {
