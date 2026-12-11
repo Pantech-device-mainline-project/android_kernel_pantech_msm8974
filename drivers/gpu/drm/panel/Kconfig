@@ -976,6 +976,7 @@ config DRM_PANEL_SAMSUNG_AMS529_EF63
 	tristate "Samsung AMS529 command mode panel of the Pantech ef63"
 	depends on OF
 	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
 	help
 	  Say Y here if you want to enable support for the Samsung AMS529
 	  1080x1920 command mode AMOLED panel found on the Pantech VEGA
