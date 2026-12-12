@@ -833,6 +833,30 @@
 	operating-points-v2 = <&l2_opp_table>;
 };
 
+/*
+ * The MDP core clock goes up from 266.67 MHz only while the planes need more.
+ * Rates and corners of the vendor clock driver for the Pro: NOMINAL up to
+ * 266.67 MHz, HIGH (the RPM corner SUPER_TURBO) up to 320 MHz.
+ */
+&mdp {
+	power-domains = <&rpmpd MSM8974_VDDCX>;
+	operating-points-v2 = <&mdp_opp_table>;
+
+	mdp_opp_table: opp-table {
+		compatible = "operating-points-v2";
+
+		opp-266670000 {
+			opp-hz = /bits/ 64 <266670000>;
+			required-opps = <&rpmpd_opp_nom>;
+		};
+
+		opp-320000000 {
+			opp-hz = /bits/ 64 <320000000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+		};
+	};
+};
+
 &sdhc_1 {
 	clocks = <&gcc GCC_SDCC1_AHB_CLK>,
 		 <&gcc GCC_SDCC1_APPS_CLK>,
