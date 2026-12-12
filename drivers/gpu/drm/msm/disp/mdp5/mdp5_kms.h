@@ -17,6 +17,8 @@
 #include "mdp5_ctl.h"
 #include "mdp5_smp.h"
 
+#define MDP5_MAX_CRTCS	8
+
 struct mdp5_kms {
 	struct mdp_kms base;
 
@@ -55,6 +57,19 @@ struct mdp5_kms {
 	struct clk *tbu_clk;
 	struct clk *tbu_rt_clk;
 	struct clk *vsync_clk;
+
+	/*
+	 * With an OPP table the core clock runs at the lowest rate of the
+	 * table that is enough for the planes, and the voltage corner with
+	 * it: core_clk_req is what each CRTC needs now, core_clk_hold what it
+	 * needed before the commit in flight, still scanned out until that
+	 * completes. Without one (core_clk_max == 0) the clock is fixed.
+	 */
+	struct mutex core_clk_lock;	/* protects the fields below */
+	unsigned long core_clk_max;
+	unsigned long core_clk_cur;
+	unsigned long core_clk_req[MDP5_MAX_CRTCS];
+	unsigned long core_clk_hold[MDP5_MAX_CRTCS];
 
 	/*
 	 * lock to protect access to global resources: ie., following register:
@@ -126,6 +141,9 @@ struct mdp5_crtc_state {
 	u32 pp_done_irqmask;
 
 	bool cmd_mode;
+
+	/* the core clock the visible planes need, in Hz */
+	unsigned long core_clk_rate;
 
 	/* should we not write CTL[n].START register on flush?  If the
 	 * encoder has changed this is set to true, since encoder->enable()

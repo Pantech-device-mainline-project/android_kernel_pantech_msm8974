@@ -689,6 +689,35 @@ static enum mdp_mixer_stage_id get_start_stage(struct drm_crtc *crtc,
 	return STAGE_BASE;
 }
 
+/*
+ * The core clock a pipe needs: in the time of a display line it outputs dst_w
+ * pixels, and runs through src_h / dst_h source lines for them when it scales
+ * down vertically (vendor mdss_mdp_perf_calc_pipe()). It falls behind from
+ * about 97 % of the clock: 5 % more, as the clk_inefficiency_factor of dpu1.
+ */
+static unsigned long mdp5_plane_core_clk(const struct drm_display_mode *mode,
+					 const struct drm_plane_state *pstate)
+{
+	u32 src_h = drm_rect_height(&pstate->src) >> 16;
+	u32 dst_w = drm_rect_width(&pstate->dst);
+	u32 dst_h = drm_rect_height(&pstate->dst);
+	u64 cycles;
+
+	if (!dst_h || !mode->htotal)
+		return 0;
+
+	/* two pipes do one half of the line each */
+	if (to_mdp5_plane_state(pstate)->r_hwpipe)
+		dst_w = DIV_ROUND_UP(dst_w, 2);
+
+	cycles = dst_w;
+	if (src_h > dst_h)
+		cycles = div_u64((u64)dst_w * src_h, dst_h);
+
+	/* mode->clock is in kHz: * 1000 * 105 / 100 */
+	return div_u64(cycles * mode->clock * 1050, mode->htotal);
+}
+
 static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 		struct drm_atomic_commit *state)
 {
@@ -711,12 +740,17 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 
 	DBG("%s: check", crtc->name);
 
+	mdp5_cstate->core_clk_rate = 0;
+
 	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, crtc_state) {
 		struct mdp5_plane_state *mdp5_pstate =
 				to_mdp5_plane_state(pstate);
 
 		if (!pstate->visible)
 			continue;
+
+		mdp5_cstate->core_clk_rate = max(mdp5_cstate->core_clk_rate,
+						 mdp5_plane_core_clk(mode, pstate));
 
 		pstates[cnt].plane = plane;
 		pstates[cnt].state = to_mdp5_plane_state(pstate);
@@ -739,6 +773,14 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 	/* bail out early if there aren't any planes */
 	if (!cnt)
 		return 0;
+
+	/* faster than the clock goes: the planes cannot be scanned out */
+	if (mdp5_kms->core_clk_max &&
+	    mdp5_cstate->core_clk_rate > mdp5_kms->core_clk_max) {
+		DRM_DEBUG_ATOMIC("%s: needs a core clock of %lu Hz\n",
+				 crtc->name, mdp5_cstate->core_clk_rate);
+		return -ERANGE;
+	}
 
 	hw_cfg = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
 
@@ -1101,6 +1143,7 @@ mdp5_crtc_atomic_print_state(struct drm_printer *p,
 			   pipeline->r_mixer->name : "(null)");
 
 	drm_printf(p, "\tcmd_mode=%d\n", mdp5_cstate->cmd_mode);
+	drm_printf(p, "\tcore_clk_rate=%lu\n", mdp5_cstate->core_clk_rate);
 }
 
 static struct drm_crtc_state *

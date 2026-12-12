@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/interconnect.h>
 #include <linux/of_irq.h>
+#include <linux/pm_opp.h>
 
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
@@ -160,10 +161,60 @@ static void mdp5_disable_commit(struct msm_kms *kms)
 	pm_runtime_put_sync(&mdp5_kms->pdev->dev);
 }
 
+/* the lowest rate of the table that is enough for all that is scanned out */
+static void mdp5_core_clk_update(struct mdp5_kms *mdp5_kms)
+{
+	struct device *dev = &mdp5_kms->pdev->dev;
+	unsigned long rate = 0;
+	struct dev_pm_opp *opp;
+	int i, ret;
+
+	lockdep_assert_held(&mdp5_kms->core_clk_lock);
+
+	for (i = 0; i < MDP5_MAX_CRTCS; i++)
+		rate = max3(rate, mdp5_kms->core_clk_req[i],
+			    mdp5_kms->core_clk_hold[i]);
+
+	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+	if (IS_ERR(opp))
+		rate = mdp5_kms->core_clk_max;
+	else
+		dev_pm_opp_put(opp);
+
+	if (rate == mdp5_kms->core_clk_cur)
+		return;
+
+	ret = dev_pm_opp_set_rate(dev, rate);
+	if (ret) {
+		dev_err_ratelimited(dev, "core clock %lu -> %lu Hz: %d\n",
+				    mdp5_kms->core_clk_cur, rate, ret);
+		return;
+	}
+
+	mdp5_kms->core_clk_cur = rate;
+}
+
 static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *state)
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
 	struct mdp5_global_state *global_state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	/* before the new planes are flushed: enough for the old ones too */
+	if (mdp5_kms->core_clk_max) {
+		mutex_lock(&mdp5_kms->core_clk_lock);
+		for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+			mdp5_kms->core_clk_hold[i] =
+				max(mdp5_kms->core_clk_hold[i],
+				    mdp5_kms->core_clk_req[i]);
+			mdp5_kms->core_clk_req[i] = crtc_state->active ?
+				to_mdp5_crtc_state(crtc_state)->core_clk_rate : 0;
+		}
+		mdp5_core_clk_update(mdp5_kms);
+		mutex_unlock(&mdp5_kms->core_clk_lock);
+	}
 
 	global_state = mdp5_get_existing_global_state(mdp5_kms);
 
@@ -194,6 +245,53 @@ static void mdp5_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 
 	if (mdp5_kms->smp)
 		mdp5_smp_complete_commit(mdp5_kms->smp, &global_state->smp);
+
+	/* the old planes are no longer scanned out */
+	if (mdp5_kms->core_clk_max) {
+		int i;
+
+		mutex_lock(&mdp5_kms->core_clk_lock);
+		for (i = 0; i < MDP5_MAX_CRTCS; i++)
+			if (crtc_mask & BIT(i))
+				mdp5_kms->core_clk_hold[i] = 0;
+		mdp5_core_clk_update(mdp5_kms);
+		mutex_unlock(&mdp5_kms->core_clk_lock);
+	}
+}
+
+/*
+ * With an OPP table, scale the core clock from the lowest rate of the table,
+ * at the voltage corner of each rate. Without one, leave it as it is.
+ */
+static int mdp5_core_clk_scaling_init(struct mdp5_kms *mdp5_kms)
+{
+	struct device *dev = &mdp5_kms->pdev->dev;
+	unsigned long rate = ULONG_MAX;
+	struct dev_pm_opp *opp;
+	int ret;
+
+	if (!device_property_present(dev, "operating-points-v2"))
+		return 0;
+
+	ret = devm_pm_opp_set_clkname(dev, "core");
+	if (ret)
+		return ret;
+
+	ret = devm_pm_opp_of_add_table(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid OPP table\n");
+
+	opp = dev_pm_opp_find_freq_floor(dev, &rate);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+
+	mutex_lock(&mdp5_kms->core_clk_lock);
+	mdp5_kms->core_clk_max = rate;
+	mdp5_core_clk_update(mdp5_kms);
+	mutex_unlock(&mdp5_kms->core_clk_lock);
+
+	return 0;
 }
 
 static void mdp5_destroy(struct mdp5_kms *mdp5_kms);
@@ -749,8 +847,12 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
 	config = mdp5_cfg_get_config(mdp5_kms->cfg);
 	mdp5_kms->caps = config->hw->mdp.caps;
 
-	/* TODO: compute core clock rate at runtime */
+	/* fixed, unless an OPP table lets it follow the planes */
 	clk_set_rate(mdp5_kms->core_clk, config->hw->max_clk);
+	mutex_init(&mdp5_kms->core_clk_lock);
+	ret = mdp5_core_clk_scaling_init(mdp5_kms);
+	if (ret)
+		goto fail;
 
 	/*
 	 * Some chipsets have a Shared Memory Pool (SMP), while others
