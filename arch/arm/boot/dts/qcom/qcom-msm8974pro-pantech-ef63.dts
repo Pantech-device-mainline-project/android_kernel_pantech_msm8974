@@ -15,6 +15,9 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "qcom-msm8974pro-pantech-ef63-camera.dtsi"
 
 / {
@@ -474,6 +477,61 @@
 	vddio-supply = <&pm8941_l12>;
 
 	status = "okay";
+};
+
+/* The audio DSP and its APR services */
+&remoteproc_adsp {
+	/* On the modem partition, mounted under the firmware path */
+	firmware-name = "image/adsp.mdt";
+
+	status = "okay";
+
+	smd-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,smd-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				reg = <APR_SVC_ADSP_CORE>;
+				compatible = "qcom,q6core";
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				dais {
+					#sound-dai-cells = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					#sound-dai-cells = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
 };
 
 /* Wi-Fi, Bluetooth and FM of the WCN3680, through the Pronto */
