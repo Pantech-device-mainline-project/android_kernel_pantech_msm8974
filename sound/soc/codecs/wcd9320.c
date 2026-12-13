@@ -149,6 +149,28 @@ struct wcd_slim_codec_dai_data {
 #define WCD9320_HPH_PA_SETTLE_COMP_ON	3000
 #define WCD9320_HPH_PA_SETTLE_COMP_OFF	13000
 
+/*
+ * The measurement block of the MBHC: a DC estimator behind a mux that picks
+ * the microphone bias of the headset or its microphone line. The filter
+ * settings are those of the vendor calibration.
+ */
+#define WCD9320_MBHC_NSA		4
+#define WCD9320_MBHC_NAVG		4
+#define WCD9320_MBHC_NC			1
+#define WCD9320_MBHC_N_MEAS		3
+#define WCD9320_MBHC_NSC		11
+#define WCD9320_MBHC_MUX_MICBIAS	0x02
+#define WCD9320_MBHC_MUX_MIC		0x04
+#define WCD9320_MBHC_MUX_SETTLE_MS	50
+/* The bias of the headset microphone, on CFILT2 */
+#define WCD9320_MBHC_MICB_MV		2700
+/* A plug without a microphone shorts the line: below this, in mV */
+#define WCD9320_MBHC_V_NO_MIC		30
+/* Fewer counts between no bias and full bias mean a failed measurement */
+#define WCD9320_MBHC_MIN_SPAN		100
+/* From the switch of the socket closing to the measurement */
+#define WCD9320_JACK_SETTLE_MS		250
+
 struct wcd9320_codec;
 
 /* Puts the corner frequency of a decimator back once it has settled */
@@ -225,6 +247,9 @@ struct wcd9320_codec {
 	/* The jack of the codec itself, when the machine does not set one */
 	struct snd_soc_jack hs_jack;
 	bool plugged;
+	struct delayed_work jack_work;
+	u32 mbhc_t_ready;
+	u32 mbhc_t_dce;
 
 	int adc_count;
 	int ldo_h_users;
@@ -4117,6 +4142,176 @@ static void wcd9320_insert_detect_setup(struct wcd9320_codec *wcd, bool ins)
 	regmap_update_bits(wcd->regmap, WCD9320_MBHC_INSERT_DETECT, 1, 1);
 }
 
+/* Filters and timers of the measurement block, for the rate of MCLK */
+static void wcd9320_mbhc_setup(struct wcd9320_codec *wcd)
+{
+	static const u8 fir[8] = { 62, 124 };
+	/* MCLK is 9.6 MHz or 12.288 MHz */
+	bool mclk_9p6 = clk_get_rate(wcd->mclk) != 12288000;
+	u32 khz = (mclk_9p6 ? 9600000 : 12288000) / 1000;
+	u8 n_ready = mclk_9p6 ? 68 : 80;
+	u8 n_cic = mclk_9p6 ? 47 : 60;
+	u8 gain = mclk_9p6 ? 9 : 11;
+	struct regmap *rm = wcd->regmap;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(fir); i++) {
+		regmap_update_bits(rm, WCD9320_CDC_MBHC_FIR_B1_CFG, 0x07, i);
+		regmap_write(rm, WCD9320_CDC_MBHC_FIR_B2_CFG, fir[i]);
+	}
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B2_CTL, 0x07, WCD9320_MBHC_NC);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_TIMER_B4_CTL, 0x70,
+			   WCD9320_MBHC_NSA << 4);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_TIMER_B4_CTL, 0x0F,
+			   WCD9320_MBHC_N_MEAS);
+	regmap_write(rm, WCD9320_CDC_MBHC_TIMER_B5_CTL, WCD9320_MBHC_NAVG);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B1_CTL, 0x80, 0x80);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B1_CTL, 0x78,
+			   WCD9320_MBHC_NSC << 3);
+	/* The MBHC works on microphone bias 2 */
+	regmap_update_bits(rm, WCD9320_MICB_4_MBHC, 0x03, 0x01);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B1_CTL, 0x02, 0x02);
+	regmap_update_bits(rm, WCD9320_MBHC_SCALING_MUX_2, 0xF0, 0xF0);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B2_CTL, 0x78, gain << 3);
+	regmap_update_bits(rm, WCD9320_MICB_2_MBHC, 0x04, 0x04);
+
+	regmap_write(rm, WCD9320_CDC_MBHC_TIMER_B1_CTL, n_ready);
+	regmap_write(rm, WCD9320_CDC_MBHC_TIMER_B6_CTL, n_cic);
+	regmap_write(rm, WCD9320_CDC_MBHC_TIMER_B2_CTL, mclk_9p6 ? 3 : 4);
+	regmap_write(rm, WCD9320_CDC_MBHC_TIMER_B3_CTL, mclk_9p6 ? 23 : 30);
+
+	/* In microseconds */
+	wcd->mbhc_t_ready = 1000 * 256 / khz * n_ready + 10;
+	wcd->mbhc_t_dce = 1000 * 512 * n_cic * (WCD9320_MBHC_N_MEAS + 1) / khz;
+}
+
+/* Puts an input on the measurement mux and lets it settle */
+static void wcd9320_mbhc_mux(struct wcd9320_codec *wcd, u8 input)
+{
+	regmap_write(wcd->regmap, WCD9320_MBHC_SCALING_MUX_1, input);
+	regmap_update_bits(wcd->regmap, WCD9320_MBHC_SCALING_MUX_1, 0x80, 0x80);
+	/* An external capacitor can hold the bias up to 50 ms */
+	msleep(WCD9320_MBHC_MUX_SETTLE_MS);
+}
+
+/* One DC estimate of the input on the mux, in counts */
+static s16 wcd9320_mbhc_dce(struct wcd9320_codec *wcd)
+{
+	struct regmap *rm = wcd->regmap;
+	unsigned int msb = 0, lsb = 0;
+
+	/* Reset the block, start it and let it get ready */
+	regmap_write(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x0A);
+	regmap_write(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x02);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x02, 0x00);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x08, 0x08);
+	regmap_write(rm, WCD9320_CDC_MBHC_EN_CTL, 0x04);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x08, 0x00);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x02, 0x02);
+	usleep_range(wcd->mbhc_t_ready, wcd->mbhc_t_ready + 100);
+	regmap_write(rm, WCD9320_CDC_MBHC_EN_CTL, 0x04);
+	usleep_range(wcd->mbhc_t_dce, wcd->mbhc_t_dce + 100);
+
+	regmap_read(rm, WCD9320_CDC_MBHC_B5_STATUS, &msb);
+	regmap_read(rm, WCD9320_CDC_MBHC_B4_STATUS, &lsb);
+
+	return (s16)((msb << 8) | lsb);
+}
+
+/*
+ * The voltage on the microphone line of the plug with its bias on, in mV.
+ * The DC estimator has no absolute scale, so it also measures the bias
+ * pulled to ground and the bias switched on, and the line is scaled between
+ * the two.
+ */
+static int wcd9320_mbhc_mic_mv(struct wcd9320_codec *wcd)
+{
+	struct snd_soc_dapm_context *dapm =
+				snd_soc_component_to_dapm(wcd->component);
+	struct regmap *rm = wcd->regmap;
+	unsigned int cfilt = 0, mad = 0;
+	s16 zero, bias, mic;
+
+	wcd9320_enable_clk_block(wcd->component);
+	wcd9320_mbhc_setup(wcd);
+
+	/* The capacitor filter of the bias in its fast mode */
+	regmap_read(rm, WCD9320_MICB_CFILT_2_CTL, &cfilt);
+	regmap_update_bits(rm, WCD9320_MICB_CFILT_2_CTL, 0x70, 0x00);
+
+	/* The buffer in front of the estimator */
+	regmap_write(rm, WCD9320_TX_7_MBHC_TEST_CTL, 0x78);
+	regmap_update_bits(rm, WCD9320_TX_7_MBHC_EN, 0x80, 0x80);
+	regmap_update_bits(rm, WCD9320_TX_7_MBHC_EN, 0x1F, 0x1C);
+	regmap_update_bits(rm, WCD9320_TX_7_MBHC_EN, 0x80, 0x00);
+	/* The estimator runs on request, not from the polling state machine */
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B1_CTL, 0x04, 0x04);
+
+	/* Zero: the bias off, pulled to ground and cut from the override */
+	regmap_update_bits(rm, WCD9320_MICB_2_CTL, 0x01, 0x01);
+	regmap_read(rm, WCD9320_MAD_ANA_CTRL, &mad);
+	regmap_update_bits(rm, WCD9320_MAD_ANA_CTRL, 0x10, 0x00);
+	wcd9320_mbhc_mux(wcd, WCD9320_MBHC_MUX_MICBIAS);
+	zero = wcd9320_mbhc_dce(wcd);
+	regmap_update_bits(rm, WCD9320_MICB_2_CTL, 0x01, 0x00);
+	regmap_update_bits(rm, WCD9320_MAD_ANA_CTRL, 0x10, mad & 0x10);
+
+	/* Full scale: the bias switched on */
+	snd_soc_dapm_force_enable_pin(dapm, "MIC BIAS2 External");
+	snd_soc_dapm_sync(dapm);
+	wcd9320_mbhc_mux(wcd, WCD9320_MBHC_MUX_MICBIAS);
+	bias = wcd9320_mbhc_dce(wcd);
+
+	/* The microphone line, which the bias feeds through its resistor */
+	wcd9320_mbhc_mux(wcd, WCD9320_MBHC_MUX_MIC);
+	mic = wcd9320_mbhc_dce(wcd);
+
+	snd_soc_dapm_disable_pin(dapm, "MIC BIAS2 External");
+	snd_soc_dapm_sync(dapm);
+	regmap_write(rm, WCD9320_CDC_MBHC_CLK_CTL, 0x0A);
+	regmap_write(rm, WCD9320_CDC_MBHC_EN_CTL, 0x00);
+	regmap_update_bits(rm, WCD9320_CDC_MBHC_B1_CTL, 0x04, 0x00);
+	regmap_update_bits(rm, WCD9320_MICB_CFILT_2_CTL, 0x70, cfilt & 0x70);
+
+	dev_dbg(wcd->dev, "mbhc: zero %d, bias %d, microphone line %d\n",
+		zero, bias, mic);
+
+	if (bias - zero < WCD9320_MBHC_MIN_SPAN)
+		return -EIO;
+
+	return (mic - zero) * WCD9320_MBHC_MICB_MV / (bias - zero);
+}
+
+/* Tells a headset from headphones once the plug sits */
+static void wcd9320_jack_detect_work(struct work_struct *work)
+{
+	struct wcd9320_codec *wcd = container_of(work, struct wcd9320_codec,
+						 jack_work.work);
+	struct snd_soc_jack *jack = wcd->jack ? wcd->jack : &wcd->hs_jack;
+	int mv, type = SND_JACK_HEADPHONE;
+
+	if (!wcd->plugged)
+		return;
+
+	/* The bias is a widget: not before the card is up */
+	if (!snd_soc_card_is_instantiated(wcd->component->card)) {
+		schedule_delayed_work(&wcd->jack_work, msecs_to_jiffies(500));
+		return;
+	}
+
+	mv = wcd9320_mbhc_mic_mv(wcd);
+	if (mv < 0)
+		dev_warn(wcd->dev, "jack: measuring the microphone line failed\n");
+	else if (mv > WCD9320_MBHC_V_NO_MIC)
+		type = SND_JACK_HEADSET;
+
+	dev_dbg(wcd->dev, "jack: microphone line at %d mV, %s\n", mv,
+		type == SND_JACK_HEADSET ? "headset" : "headphones");
+
+	if (wcd->plugged)
+		snd_soc_jack_report(jack, type, SND_JACK_HEADSET);
+}
+
 static void wcd9320_jack_update(struct wcd9320_codec *wcd)
 {
 	struct snd_soc_jack *jack = wcd->jack ? wcd->jack : &wcd->hs_jack;
@@ -4137,9 +4332,17 @@ static void wcd9320_jack_update(struct wcd9320_codec *wcd)
 	regmap_update_bits(wcd->regmap, WCD9320_MBHC_HPH, 0x01, !insert);
 	wcd9320_insert_detect_setup(wcd, !insert);
 
-	/* The kind of plug is not told apart yet: any plug is headphones */
-	snd_soc_jack_report(jack, insert ? SND_JACK_HEADPHONE : 0,
-			    SND_JACK_HEADPHONE);
+	/*
+	 * The kind of plug is measured once it sits; the removal waits for a
+	 * measurement that is running, and then takes its report back.
+	 */
+	if (insert) {
+		schedule_delayed_work(&wcd->jack_work,
+				      msecs_to_jiffies(WCD9320_JACK_SETTLE_MS));
+	} else {
+		cancel_delayed_work_sync(&wcd->jack_work);
+		snd_soc_jack_report(jack, 0, SND_JACK_HEADSET);
+	}
 	dev_dbg(wcd->dev, "jack %s\n", insert ? "inserted" : "removed");
 }
 
@@ -4158,8 +4361,10 @@ static int wcd9320_setup_jack_detect(struct wcd9320_codec *wcd)
 {
 	int irq, ret;
 
+	INIT_DELAYED_WORK(&wcd->jack_work, wcd9320_jack_detect_work);
+
 	ret = snd_soc_card_jack_new(wcd->component->card, "Headset Jack",
-				    SND_JACK_HEADPHONE, &wcd->hs_jack);
+				    SND_JACK_HEADSET, &wcd->hs_jack);
 	if (ret)
 		return ret;
 
@@ -4303,6 +4508,8 @@ static void wcd9320_codec_remove(struct snd_soc_component *comp)
 
 	for (i = 0; i < WCD9320_NUM_DECIMATORS; i++)
 		cancel_delayed_work_sync(&wcd->tx_hpf_work[i].dwork);
+	if (wcd->irq_data)
+		cancel_delayed_work_sync(&wcd->jack_work);
 
 	//wcd9320_clsh_ctrl_free(wcd->clsh_ctrl);
 	//free_irq(regmap_irq_get_virq(wcd->irq_data, WCD9320_IRQ_SLIMBUS), wcd);
