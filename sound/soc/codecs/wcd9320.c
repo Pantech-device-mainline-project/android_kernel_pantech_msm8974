@@ -222,6 +222,8 @@ struct wcd9320_codec {
 
 	int master_bias_users;
 	int clk_mclk_users;
+	bool mclk_on;
+	bool mclk_suspended;
 	int clk_rco_users;
 	int sido_ccl_cnt;
 	//enum wcd_clock_type clk_type;
@@ -4696,6 +4698,7 @@ static int wcd9320_parse_dt(struct wcd9320_codec *wcd)
 	ret = clk_prepare_enable(wcd->mclk);
 	if (ret)
 		return ret;
+	wcd->mclk_on = true;
 
 	wcd->native_clk = devm_clk_get(dev, "slimbus");
 	if (IS_ERR(wcd->native_clk))
@@ -4885,9 +4888,48 @@ static const struct slim_device_id wcd9320_slim_id[] = {
 };
 MODULE_DEVICE_TABLE(slim, wcd9320_slim_id);
 
+/*
+ * The master clock is a buffer of the crystal oscillator of the PMIC, which
+ * never stops while one of its buffers is on. Nothing plays nor records
+ * while the system sleeps.
+ */
+static int wcd9320_suspend_late(struct device *dev)
+{
+	struct wcd9320_codec *wcd = dev_get_drvdata(dev);
+
+	if (wcd && wcd->mclk_on) {
+		clk_disable_unprepare(wcd->mclk);
+		wcd->mclk_on = false;
+		wcd->mclk_suspended = true;
+	}
+
+	return 0;
+}
+
+static int wcd9320_resume_early(struct device *dev)
+{
+	struct wcd9320_codec *wcd = dev_get_drvdata(dev);
+	int ret;
+
+	if (wcd && wcd->mclk_suspended) {
+		ret = clk_prepare_enable(wcd->mclk);
+		if (ret)
+			return ret;
+		wcd->mclk_on = true;
+		wcd->mclk_suspended = false;
+	}
+
+	return 0;
+}
+
+static const struct dev_pm_ops wcd9320_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(wcd9320_suspend_late, wcd9320_resume_early)
+};
+
 static struct slim_driver wcd9320_slim_driver = {
 	.driver = {
 		.name = "wcd9320-slim",
+		.pm = pm_sleep_ptr(&wcd9320_pm_ops),
 	},
 	.probe = wcd9320_slim_probe,
 	.device_status = wcd9320_slim_status,
