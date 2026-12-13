@@ -18,7 +18,8 @@
 				"LDO_H", "MCLK",
 				"AMIC1", "MIC BIAS1 Internal1",
 				"AMIC2", "MIC BIAS2 External",
-				"AMIC3", "MIC BIAS3 External";
+				"AMIC3", "MIC BIAS3 External",
+				"AMIC4", "MIC BIAS4 External";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
