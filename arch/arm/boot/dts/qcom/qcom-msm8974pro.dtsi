@@ -19,6 +19,8 @@
 		opp-300000000 {
 			opp-hz = /bits/ 64 <300000000>;
 			required-opps = <&l2_opp_300000000>;
+			/* From GPLL0: the HFPLLs are off while the system sleeps */
+			opp-suspend;
 			opp-supported-hw = <0xa>;
 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1120000>;
 			opp-microvolt-speed1-pvs0-v1 = <800000 800000 1120000>;
