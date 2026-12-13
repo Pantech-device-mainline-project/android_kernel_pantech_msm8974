@@ -393,10 +393,22 @@ static int krait_cc_probe(struct platform_device *pdev)
 		return PTR_ERR(clk);
 
 	if (!unique_aux) {
-		clk = clk_register_fixed_factor(dev, "acpu_aux",
-						"gpll0_vote", 0, 1, 2);
-		if (IS_ERR(clk))
-			return PTR_ERR(clk);
+		struct clk_hw *aux;
+
+		/*
+		 * The one that the device tree gives, which may be on the XO
+		 * that is only kept while the APSS is active, if it does
+		 */
+		if (of_property_match_string(dev->of_node, "clock-names",
+					     "gpll0_vote") >= 0)
+			aux = devm_clk_hw_register_fixed_factor_fwname(dev,
+					dev->of_node, "acpu_aux", "gpll0_vote",
+					0, 1, 2);
+		else
+			aux = clk_hw_register_fixed_factor(dev, "acpu_aux",
+					"gpll0_vote", 0, 1, 2);
+		if (IS_ERR(aux))
+			return PTR_ERR(aux);
 	}
 
 	/* Krait configurations have at most 4 CPUs and one L2 */
