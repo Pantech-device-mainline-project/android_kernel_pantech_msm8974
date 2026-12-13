@@ -18,5 +18,6 @@ enum pm_sleep_mode {
 struct spm_driver_data;
 void spm_set_low_power_mode(struct spm_driver_data *drv,
 			    enum pm_sleep_mode mode);
+void spm_disable_low_power_mode(struct spm_driver_data *drv);
 
 #endif /* __SPM_H__ */
