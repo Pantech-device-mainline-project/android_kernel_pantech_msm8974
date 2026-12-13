@@ -693,6 +693,34 @@ err_disable_unprepare_clk:
 }
 EXPORT_SYMBOL(qnoc_probe);
 
+/*
+ * The clock of a bus that is not the RPM's is kept running for as long as
+ * the provider is there. Nothing is on the bus once the devices are
+ * suspended: let it go for the time the system sleeps, or the PLL and the
+ * crystal oscillator under it never stop. Not later than this: the clock
+ * may be one that asks the RPM, the answer of which needs its interrupt.
+ */
+static int qnoc_suspend_late(struct device *dev)
+{
+	struct qcom_icc_provider *qp = dev_get_drvdata(dev);
+
+	clk_disable_unprepare(qp->bus_clk);
+
+	return 0;
+}
+
+static int qnoc_resume_early(struct device *dev)
+{
+	struct qcom_icc_provider *qp = dev_get_drvdata(dev);
+
+	return clk_prepare_enable(qp->bus_clk);
+}
+
+const struct dev_pm_ops qnoc_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(qnoc_suspend_late, qnoc_resume_early)
+};
+EXPORT_SYMBOL(qnoc_pm_ops);
+
 void qnoc_remove(struct platform_device *pdev)
 {
 	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
