@@ -18,6 +18,9 @@
 struct a3xx_gpu {
 	struct adreno_gpu base;
 
+	/* In a3xx_recover(): the GPU was reset and is powered down as it is */
+	bool recovering;
+
 	/* if OCMEM is used for GMEM: */
 	struct adreno_ocmem ocmem;
 };

@@ -361,6 +361,8 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 
 static void a3xx_recover(struct msm_gpu *gpu)
 {
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(adreno_gpu);
 	int i;
 
 	adreno_dump_info(gpu);
@@ -377,7 +379,15 @@ static void a3xx_recover(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
 	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
+
+	/*
+	 * The power is cycled whatever the state of the GPU: one that hung
+	 * is not idle, and if the suspend gave up on that the resume that
+	 * follows would enable the clocks a second time, for good.
+	 */
+	a3xx_gpu->recovering = true;
 	adreno_recover(gpu);
+	a3xx_gpu->recovering = false;
 }
 
 static void a3xx_destroy(struct msm_gpu *gpu)
@@ -522,7 +532,13 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
 
 static int a3xx_pm_suspend(struct msm_gpu *gpu)
 {
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(adreno_gpu);
 	int ret;
+
+	/* Reset already: there is nothing left to wait for or to drain */
+	if (a3xx_gpu->recovering)
+		return msm_gpu_pm_suspend(gpu);
 
 	if (!a3xx_idle(gpu))
 		return -EBUSY;
