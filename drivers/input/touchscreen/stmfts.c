@@ -894,8 +894,25 @@ static int stmfts_runtime_resume(struct device *dev)
 static int stmfts_suspend(struct device *dev)
 {
 	struct stmfts_data *sdata = dev_get_drvdata(dev);
+	int i;
 
 	stmfts_power_off(sdata);
+
+	/*
+	 * The controller is off and forgets its contacts: it will not say
+	 * that they left, and numbers them anew when it is back. Let go of
+	 * what is still down, or it stays down for good.
+	 */
+	for (i = 0; i < STMFTS_MAX_FINGERS; i++) {
+		input_mt_slot(sdata->input, i);
+		input_mt_report_slot_inactive(sdata->input);
+	}
+	input_mt_sync_frame(sdata->input);
+	if (sdata->use_key) {
+		input_report_key(sdata->input, KEY_BACK, 0);
+		input_report_key(sdata->input, KEY_MENU, 0);
+	}
+	input_sync(sdata->input);
 
 	return 0;
 }
