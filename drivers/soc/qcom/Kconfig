@@ -230,6 +230,15 @@ config QCOM_SPM
 	  to manage cores, L2 low power modes and to configure the internal
 	  Adaptive Voltage Scaler parameters, where supported.
 
+config QCOM_KRAIT_L2_CACHE
+	bool "Qualcomm Krait L2 cache clock scaling"
+	depends on ARCH_QCOM && ARM
+	depends on CPU_FREQ && PM_OPP
+	help
+	  The L2 cache of the Krait cores has a PLL of its own and has to
+	  follow the frequency of the cores. Say Y on the SoCs with Krait
+	  cores when CPU frequency scaling is used.
+
 config QCOM_STATS
 	tristate "Qualcomm Sleep stats driver"
 	depends on DEBUG_FS || COMPILE_TEST
