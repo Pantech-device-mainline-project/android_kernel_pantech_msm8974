@@ -313,6 +313,26 @@
 	};
 };
 
+/*
+ * The fingerprint sensor is in the back cover that is sold with it, not in
+ * the phone: GPIO 79 is low when that cover is on.
+ */
+&blsp2_spi2 {
+	status = "okay";
+
+	fingerprint@0 {
+		compatible = "fpc,fpc1080";
+		reg = <0>;
+		spi-max-frequency = <12000000>;
+		pinctrl-0 = <&fpc1080_default>;
+		pinctrl-names = "default";
+		power-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 76 GPIO_ACTIVE_LOW>;
+		irq-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
+		attach-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
+	};
+};
+
 &blsp2_uart4 {
 	pinctrl-0 = <&blsp2_uart4_2wire_default>;
 	status = "okay";
@@ -969,6 +989,35 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	fpc1080_default: fpc1080-default-state {
+		power-pins {
+			pins = "gpio23";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio76";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		irq-pins {
+			pins = "gpio77";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		/* Driven by the board; the bias is left as the bootloader set it */
+		attach-pins {
+			pins = "gpio79";
+			function = "gpio";
+		};
 	};
 
 	sdc2_cd_default: sdc2-cd-default-state {
