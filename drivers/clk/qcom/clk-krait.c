@@ -80,13 +80,25 @@ static u8 krait_mux_get_parent(struct clk_hw *hw)
 {
 	struct krait_mux_clk *mux = to_krait_mux_clk(hw);
 	u32 sel;
+	int index;
 
 	sel = krait_get_l2_indirect_reg(mux->offset);
 	sel >>= mux->shift;
 	sel &= mux->mask;
 	mux->en_mask = sel;
 
-	return clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
+	/*
+	 * A selector the mux has no parent for: the error would come out of
+	 * the u8 as parent 234. Report the safe parent instead.
+	 */
+	index = clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
+	if (index < 0) {
+		pr_warn_once("%s: no parent for selector %u\n",
+			     clk_hw_get_name(hw), sel);
+		return mux->safe_sel;
+	}
+
+	return index;
 }
 
 const struct clk_ops krait_mux_clk_ops = {
