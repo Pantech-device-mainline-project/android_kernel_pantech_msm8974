@@ -90,7 +90,40 @@ struct bam_dmux {
 struct bam_dmux_netdev {
 	struct bam_dmux *dmux;
 	u8 ch;
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+	/* The modem wants the QoS header in front of what is sent */
+	bool qos;
+#endif
 };
+
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+/*
+ * The private ioctls of the rmnet driver of the vendor kernels
+ * (msm_rmnet.h), which the network manager of the vendor user space
+ * (netmgrd) sets a link up with.
+ */
+#define RMNET_MODE_LLP_IP		0x02
+#define RMNET_MODE_QOS			0x04
+
+#define RMNET_IOCTL_SET_LLP_ETHERNET	0x89f1
+#define RMNET_IOCTL_SET_LLP_IP		0x89f2
+#define RMNET_IOCTL_GET_LLP		0x89f3
+#define RMNET_IOCTL_SET_QOS_ENABLE	0x89f4
+#define RMNET_IOCTL_SET_QOS_DISABLE	0x89f5
+#define RMNET_IOCTL_GET_QOS		0x89f6
+#define RMNET_IOCTL_GET_OPMODE		0x89f7
+#define RMNET_IOCTL_OPEN		0x89f8
+#define RMNET_IOCTL_CLOSE		0x89f9
+#define RMNET_IOCTL_FLOW_ENABLE		0x89fa
+#define RMNET_IOCTL_FLOW_DISABLE	0x89fb
+
+/* What the modem takes the QoS flow of a packet from */
+struct bam_dmux_qos_hdr {
+	u8 version;
+	u8 flags;
+	__le32 flow_id;
+} __packed;
+#endif
 
 static void bam_dmux_pc_vote(struct bam_dmux *dmux, bool enable)
 {
@@ -337,6 +370,23 @@ static netdev_tx_t bam_dmux_netdev_start_xmit(struct sk_buff *skb,
 	struct bam_dmux_skb_dma *skb_dma;
 	int active, ret;
 
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+	if (READ_ONCE(bndev->qos)) {
+		struct bam_dmux_qos_hdr *qos;
+
+		if (skb_cow_head(skb, sizeof(*qos) + sizeof(struct bam_dmux_hdr))) {
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+
+		/* As the vendor kernel: the flow is the mark of the packet */
+		qos = skb_push(skb, sizeof(*qos));
+		qos->version = 1;
+		qos->flags = 0;
+		qos->flow_id = cpu_to_le32(skb->mark);
+	}
+#endif
+
 	skb_dma = bam_dmux_tx_queue(dmux, skb);
 	if (!skb_dma)
 		return NETDEV_TX_BUSY;
@@ -344,6 +394,22 @@ static netdev_tx_t bam_dmux_netdev_start_xmit(struct sk_buff *skb,
 	active = pm_runtime_get(dmux->dev);
 	if (active < 0 && active != -EINPROGRESS)
 		goto drop;
+
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+	/* Here, as a packet that got NETDEV_TX_BUSY above comes again */
+	if (READ_ONCE(bndev->qos)) {
+		struct bam_dmux_qos_hdr *qos;
+
+		if (skb_cow_head(skb, sizeof(*qos) + sizeof(struct bam_dmux_hdr)))
+			goto drop;
+
+		/* As the vendor kernel: the flow is the mark of the packet */
+		qos = skb_push(skb, sizeof(*qos));
+		qos->version = 1;
+		qos->flags = 0;
+		qos->flow_id = cpu_to_le32(skb->mark);
+	}
+#endif
 
 	ret = bam_dmux_tx_prepare_skb(bndev, skb);
 	if (ret)
@@ -398,10 +464,59 @@ out:
 	pm_runtime_put_autosuspend(dmux->dev);
 }
 
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+static int bam_dmux_netdev_siocdevprivate(struct net_device *netdev,
+					  struct ifreq *ifr, void __user *data,
+					  int cmd)
+{
+	struct bam_dmux_netdev *bndev = netdev_priv(netdev);
+	unsigned long mode = RMNET_MODE_LLP_IP;
+
+	if (READ_ONCE(bndev->qos))
+		mode |= RMNET_MODE_QOS;
+
+	switch (cmd) {
+	case RMNET_IOCTL_SET_LLP_IP:
+		/* The only link protocol there is here */
+		return 0;
+	case RMNET_IOCTL_SET_LLP_ETHERNET:
+		return -EOPNOTSUPP;
+	case RMNET_IOCTL_GET_LLP:
+		ifr->ifr_data = (void __user *)RMNET_MODE_LLP_IP;
+		return 0;
+	case RMNET_IOCTL_SET_QOS_ENABLE:
+		WRITE_ONCE(bndev->qos, true);
+		return 0;
+	case RMNET_IOCTL_SET_QOS_DISABLE:
+		WRITE_ONCE(bndev->qos, false);
+		return 0;
+	case RMNET_IOCTL_GET_QOS:
+		ifr->ifr_data = (void __user *)(mode & RMNET_MODE_QOS);
+		return 0;
+	case RMNET_IOCTL_GET_OPMODE:
+		ifr->ifr_data = (void __user *)mode;
+		return 0;
+	case RMNET_IOCTL_OPEN:
+	case RMNET_IOCTL_CLOSE:
+		/* The channel opens and closes with the interface */
+		return 0;
+	case RMNET_IOCTL_FLOW_ENABLE:
+	case RMNET_IOCTL_FLOW_DISABLE:
+		/* Flow control of the qdisc of the vendor kernel */
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+#endif
+
 static const struct net_device_ops bam_dmux_ops = {
 	.ndo_open	= bam_dmux_netdev_open,
 	.ndo_stop	= bam_dmux_netdev_stop,
 	.ndo_start_xmit	= bam_dmux_netdev_start_xmit,
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+	.ndo_siocdevprivate = bam_dmux_netdev_siocdevprivate,
+#endif
 };
 
 static const struct device_type wwan_type = {
@@ -419,6 +534,9 @@ static void bam_dmux_netdev_setup(struct net_device *dev)
 	dev->mtu = ETH_DATA_LEN;
 	dev->max_mtu = BAM_DMUX_MAX_DATA_SIZE;
 	dev->needed_headroom = sizeof(struct bam_dmux_hdr);
+#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
+	dev->needed_headroom += sizeof(struct bam_dmux_qos_hdr);
+#endif
 	dev->needed_tailroom = sizeof(u32); /* word-aligned */
 	dev->tx_queue_len = DEFAULT_TX_QUEUE_LEN;
 
@@ -438,7 +556,9 @@ static void bam_dmux_register_netdev_work(struct work_struct *work)
 		if (dmux->netdevs[ch])
 			continue;
 
-		netdev = alloc_netdev(sizeof(*bndev), "wwan%d", NET_NAME_ENUM,
+		netdev = alloc_netdev(sizeof(*bndev),
+				      IS_ENABLED(CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT) ?
+				      "rmnet%d" : "wwan%d", NET_NAME_ENUM,
 				      bam_dmux_netdev_setup);
 		if (!netdev)
 			return;
