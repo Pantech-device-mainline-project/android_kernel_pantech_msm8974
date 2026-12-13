@@ -137,6 +137,28 @@ struct wcd_slim_codec_dai_data {
 	struct slim_stream_runtime *sruntime;
 };
 
+#define WCD9320_NUM_CFILT	3
+#define WCD9320_NUM_DECIMATORS	10
+
+/* Corner frequencies of the high-pass filter of a decimator */
+#define CF_MIN_3DB_4HZ		0x0
+#define CF_MIN_3DB_75HZ		0x1
+#define CF_MIN_3DB_150HZ	0x2
+
+/* Time the headphone amplifiers take to settle */
+#define WCD9320_HPH_PA_SETTLE_COMP_ON	3000
+#define WCD9320_HPH_PA_SETTLE_COMP_OFF	13000
+
+struct wcd9320_codec;
+
+/* Puts the corner frequency of a decimator back once it has settled */
+struct wcd9320_hpf_work {
+	struct wcd9320_codec *wcd;
+	u32 decimator;
+	u8 tx_hpf_cut_of_freq;
+	struct delayed_work dwork;
+};
+
 struct wcd9320_codec {
 	struct device *dev;
 	struct clk *mclk;
@@ -199,6 +221,15 @@ struct wcd9320_codec {
 	int hph_l_gain;
 	int hph_r_gain;
 	u32 rx_bias_count;
+
+	/* The jack of the codec itself, when the machine does not set one */
+	struct snd_soc_jack hs_jack;
+	bool plugged;
+
+	int adc_count;
+	int ldo_h_users;
+	int cfilt_users[WCD9320_NUM_CFILT];
+	struct wcd9320_hpf_work tx_hpf_work[WCD9320_NUM_DECIMATORS];
 
 	/*TX*/
 	//int micb_ref[WCD9320_MAX_MICBIAS];
@@ -678,24 +709,127 @@ static int taiko_put_anc_func(struct snd_kcontrol *kc, struct snd_ctl_elem_value
 	return 0;
 }
 
+/*
+ * The bandgap and the clock buffer on MCLK. Everything analog needs them;
+ * they stay on once they are up.
+ */
+static void wcd9320_enable_clk_block(struct snd_soc_component *component)
+{
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(component);
+
+	if (wcd->clk_block_on)
+		return;
+
+	/* Bandgap, then the clock buffer on the external MCLK */
+	snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0xD4);
+	snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0xD5);
+	snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0x55);
+
+	snd_soc_component_write(component, WCD9320_CLK_BUFF_EN1, 4);
+	snd_soc_component_write(component, WCD9320_CLK_BUFF_EN1, 5);
+	usleep_range(1000, 1200);
+	snd_soc_component_write(component, WCD9320_CLK_BUFF_EN2, 0);
+	snd_soc_component_write(component, WCD9320_CLK_BUFF_EN2, 4);
+	/* MCLK to the digital core */
+	snd_soc_component_update_bits(component, WCD9320_CDC_CLK_MCLK_CTL,
+				      0x01, 0x01);
+	usleep_range(50, 100);
+	wcd->clk_block_on = true;
+}
+
+/*
+ * An ADC of the WCD9320 2.0: the widget switches the ADC itself (bit 7 of
+ * its CDC_TX_n_GAIN), this pulses its init bit around the power-up and
+ * keeps the clock of the ADC block on while any ADC runs.
+ */
 static int taiko_codec_enable_adc(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+	u16 adc_reg;
+	u8 init_bit;
+
+	switch (w->reg) {
+	case WCD9320_CDC_TX_1_GAIN:
+		adc_reg = WCD9320_TX_1_2_TEST_CTL;
+		init_bit = BIT(7);
+		break;
+	case WCD9320_CDC_TX_2_GAIN:
+		adc_reg = WCD9320_TX_1_2_TEST_CTL;
+		init_bit = BIT(6);
+		break;
+	case WCD9320_CDC_TX_3_GAIN:
+		adc_reg = WCD9320_TX_3_4_TEST_CTL;
+		init_bit = BIT(7);
+		break;
+	case WCD9320_CDC_TX_4_GAIN:
+		adc_reg = WCD9320_TX_3_4_TEST_CTL;
+		init_bit = BIT(6);
+		break;
+	case WCD9320_CDC_TX_5_GAIN:
+		adc_reg = WCD9320_TX_5_6_TEST_CTL;
+		init_bit = BIT(7);
+		break;
+	case WCD9320_CDC_TX_6_GAIN:
+		adc_reg = WCD9320_TX_5_6_TEST_CTL;
+		init_bit = BIT(6);
+		break;
+	default:
+		dev_err(comp->dev, "%s: not an ADC: %s\n", __func__, w->name);
+		return -EINVAL;
+	}
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		if (wcd->adc_count++ == 0)
+			snd_soc_component_update_bits(comp,
+					WCD9320_CDC_CLK_OTHR_CTL, 0x2, 0x2);
+		snd_soc_component_update_bits(comp, adc_reg, init_bit,
+					      init_bit);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		snd_soc_component_update_bits(comp, adc_reg, init_bit, 0x00);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		if (--wcd->adc_count == 0)
+			snd_soc_component_update_bits(comp,
+					WCD9320_CDC_CLK_OTHR_CTL, 0x2, 0x0);
+		if (wcd->adc_count < 0)
+			wcd->adc_count = 0;
+		break;
+	}
 	return 0;
 }
 
 static int taiko_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		wcd9320_clsh_ear_post_pa(wcd->clsh_ctrl);
+		usleep_range(5000, 5100);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		wcd9320_clsh_ear_off(wcd->clsh_ctrl);
+		usleep_range(5000, 5100);
+		break;
+	}
 	return 0;
 }
 
 static int taiko_codec_ear_dac_event(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+
+	if (event == SND_SOC_DAPM_PRE_PMU)
+		wcd9320_clsh_ear_pre_dac(wcd->clsh_ctrl);
+
 	return 0;
 }
 
@@ -745,7 +879,22 @@ static int taiko_codec_enable_slimrx(struct snd_soc_dapm_widget *w,
 static int taiko_hph_pa_event(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+	u32 pa_settle_time = WCD9320_HPH_PA_SETTLE_COMP_OFF;
+
+	if (wcd->comp_enabled[COMPANDER_1])
+		pa_settle_time = WCD9320_HPH_PA_SETTLE_COMP_ON;
+
+	switch (event) {
+	case SND_SOC_DAPM_POST_PMU:
+		usleep_range(pa_settle_time, pa_settle_time + 1000);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		usleep_range(pa_settle_time, pa_settle_time + 1000);
+		wcd9320_clsab_hph(wcd->clsh_ctrl, false);
+		break;
+	}
 	return 0;
 }
 
@@ -759,11 +908,20 @@ static int taiko_hphl_dac_event(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_PRE_PMU:
 		snd_soc_component_update_bits(comp, WCD9320_CDC_CLK_RDAC_CLK_EN_CTL,
 							0x02, 0x02);
-		wcd9320_clsh_ctrl_set_state(wcd->clsh_ctrl, WCD_CLSH_EVENT_PRE_DAC, WCD_CLSH_STATE_HPHL);
+		wcd9320_clsab_hph(wcd->clsh_ctrl, true);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX1_B3_CTL, 0xBC, 0x94);
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX1_B4_CTL, 0x30, 0x10);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX1_B3_CTL, 0xBC, 0x00);
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX1_B4_CTL, 0x30, 0x00);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_update_bits(comp, WCD9320_CDC_CLK_RDAC_CLK_EN_CTL,
 							0x02, 0x00);
+		break;
 	}
 
 	return 0;
@@ -780,7 +938,15 @@ static int taiko_hphr_dac_event(struct snd_soc_dapm_widget *w,
 		snd_soc_component_update_bits(comp, WCD9320_CDC_CLK_RDAC_CLK_EN_CTL,
 							0x04, 0x04);
 		snd_soc_component_update_bits(comp, w->reg, 0x40, 0x40);
-		wcd9320_clsh_ctrl_set_state(wcd->clsh_ctrl, WCD_CLSH_EVENT_PRE_DAC, WCD_CLSH_STATE_HPHR);
+		wcd9320_clsab_hph(wcd->clsh_ctrl, true);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX2_B3_CTL, 0xBC, 0x94);
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX2_B4_CTL, 0x30, 0x10);
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX2_B3_CTL, 0xBC, 0x00);
+		snd_soc_component_update_bits(comp, WCD9320_CDC_RX2_B4_CTL, 0x30, 0x00);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_update_bits(comp, WCD9320_CDC_CLK_RDAC_CLK_EN_CTL,
@@ -937,18 +1103,37 @@ static int taiko_codec_enable_rx_bias(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+/* The LDO that feeds the microphone biases; it takes 1 ms to settle */
 static int taiko_codec_enable_ldo_h(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		if (++wcd->ldo_h_users == 1) {
+			wcd9320_enable_clk_block(comp);
+			snd_soc_component_update_bits(comp,
+					WCD9320_LDO_H_MODE_1, BIT(7), BIT(7));
+			usleep_range(1000, 1100);
+		}
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		if (--wcd->ldo_h_users == 0)
+			snd_soc_component_update_bits(comp,
+					WCD9320_LDO_H_MODE_1, BIT(7), 0);
+		if (wcd->ldo_h_users < 0)
+			wcd->ldo_h_users = 0;
+		break;
+	}
 	return 0;
 }
 
 static int __taiko_codec_enable_ldo_h(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
-	return 0;
+	return taiko_codec_enable_ldo_h(w, kcontrol, event);
 }
 
 static int taiko_config_gain_compander(struct snd_soc_component *c,
@@ -1150,17 +1335,192 @@ static int taiko_config_compander(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+/* A capacitor filter (CFILT) is the reference of one or more biases */
+static void wcd9320_cfilt_get(struct snd_soc_component *comp, int cfilt)
+{
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+	static const u16 cfilt_reg[WCD9320_NUM_CFILT] = {
+		WCD9320_MICB_CFILT_1_CTL, WCD9320_MICB_CFILT_2_CTL,
+		WCD9320_MICB_CFILT_3_CTL,
+	};
+
+	if (wcd->cfilt_users[cfilt]++ == 0)
+		snd_soc_component_update_bits(comp, cfilt_reg[cfilt], 0x80,
+					      0x80);
+}
+
+static void wcd9320_cfilt_put(struct snd_soc_component *comp, int cfilt)
+{
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+	static const u16 cfilt_reg[WCD9320_NUM_CFILT] = {
+		WCD9320_MICB_CFILT_1_CTL, WCD9320_MICB_CFILT_2_CTL,
+		WCD9320_MICB_CFILT_3_CTL,
+	};
+
+	if (WARN_ON(wcd->cfilt_users[cfilt] == 0))
+		return;
+	if (--wcd->cfilt_users[cfilt] == 0)
+		snd_soc_component_update_bits(comp, cfilt_reg[cfilt], 0x80, 0);
+}
+
+/*
+ * A microphone bias, "MIC BIASn External" or "MIC BIASn Internal1..3": the
+ * internal ones also switch a bias resistor of the codec onto the input.
+ */
 static int taiko_codec_enable_micbias(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	u16 micb_int_reg, micb_ctl_reg;
+	int cfilt;
+
+	if (strnstr(w->name, "MIC BIAS1", sizeof("MIC BIAS1"))) {
+		micb_ctl_reg = WCD9320_MICB_1_CTL;
+		micb_int_reg = WCD9320_MICB_1_INT_RBIAS;
+	} else if (strnstr(w->name, "MIC BIAS2", sizeof("MIC BIAS2"))) {
+		micb_ctl_reg = WCD9320_MICB_2_CTL;
+		micb_int_reg = WCD9320_MICB_2_INT_RBIAS;
+	} else if (strnstr(w->name, "MIC BIAS3", sizeof("MIC BIAS3"))) {
+		micb_ctl_reg = WCD9320_MICB_3_CTL;
+		micb_int_reg = WCD9320_MICB_3_INT_RBIAS;
+	} else if (strnstr(w->name, "MIC BIAS4", sizeof("MIC BIAS4"))) {
+		micb_ctl_reg = WCD9320_MICB_4_CTL;
+		micb_int_reg = WCD9320_MICB_4_INT_RBIAS;
+	} else {
+		dev_err(comp->dev, "%s: not a bias: %s\n", __func__, w->name);
+		return -EINVAL;
+	}
+	/* The CFILT the probe selected for this bias */
+	cfilt = (snd_soc_component_read(comp, micb_ctl_reg) >> 5) & 0x3;
+	if (cfilt >= WCD9320_NUM_CFILT)
+		return -EINVAL;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		wcd9320_cfilt_get(comp, cfilt);
+
+		if (strnstr(w->name, "Internal1", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0xE0, 0xE0);
+		else if (strnstr(w->name, "Internal2", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0x1C, 0x1C);
+		else if (strnstr(w->name, "Internal3", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0x3, 0x3);
+		else
+			snd_soc_component_write(comp, micb_int_reg, 0x24);
+
+		snd_soc_component_update_bits(comp, micb_ctl_reg,
+					      BIT(w->shift), BIT(w->shift));
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		usleep_range(5000, 5100);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		snd_soc_component_update_bits(comp, micb_ctl_reg,
+					      BIT(w->shift), 0);
+
+		if (strnstr(w->name, "Internal1", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0x80, 0x00);
+		else if (strnstr(w->name, "Internal2", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0x10, 0x00);
+		else if (strnstr(w->name, "Internal3", strlen(w->name)))
+			snd_soc_component_update_bits(comp, micb_int_reg, 0x2, 0x0);
+
+		wcd9320_cfilt_put(comp, cfilt);
+		break;
+	}
+
 	return 0;
 }
 
+static void wcd9320_tx_hpf_corner_freq_callback(struct work_struct *work)
+{
+	struct wcd9320_hpf_work *hpf_work =
+		container_of(to_delayed_work(work), struct wcd9320_hpf_work,
+			     dwork);
+
+	snd_soc_component_update_bits(hpf_work->wcd->component,
+			WCD9320_CDC_TX1_MUX_CTL + (hpf_work->decimator - 1) * 8,
+			0x30, hpf_work->tx_hpf_cut_of_freq << 4);
+}
+
+/*
+ * A decimator, "DECn MUX": the widget switches its clock. Reset it, keep it
+ * muted while it powers up, and run its high-pass filter at 150 Hz for the
+ * first 300 ms so that the DC of the input settles fast, then put back the
+ * corner frequency that was set.
+ */
 static int taiko_codec_enable_dec(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(comp);
+	struct wcd9320_hpf_work *hpf_work;
+	u16 dec_reset_reg, tx_vol_ctl_reg, tx_mux_ctl_reg;
+	unsigned int decimator;
+	const char *dec;
+	int offset;
+	u8 cf;
+
+	dec = strpbrk(w->name, "123456789");
+	if (!dec || sscanf(dec, "%u", &decimator) != 1 ||
+	    decimator < 1 || decimator > WCD9320_NUM_DECIMATORS)
+		return -EINVAL;
+
+	if (w->reg == WCD9320_CDC_CLK_TX_CLK_EN_B1_CTL) {
+		dec_reset_reg = WCD9320_CDC_CLK_TX_RESET_B1_CTL;
+		offset = 0;
+	} else if (w->reg == WCD9320_CDC_CLK_TX_CLK_EN_B2_CTL) {
+		dec_reset_reg = WCD9320_CDC_CLK_TX_RESET_B2_CTL;
+		offset = 8;
+	} else {
+		return -EINVAL;
+	}
+
+	hpf_work = &wcd->tx_hpf_work[decimator - 1];
+	tx_vol_ctl_reg = WCD9320_CDC_TX1_VOL_CTL_CFG + 8 * (decimator - 1);
+	tx_mux_ctl_reg = WCD9320_CDC_TX1_MUX_CTL + 8 * (decimator - 1);
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		/* Digital mute */
+		snd_soc_component_update_bits(comp, tx_vol_ctl_reg, 0x01, 0x01);
+
+		snd_soc_component_update_bits(comp, dec_reset_reg,
+					      BIT(w->shift), BIT(w->shift));
+		snd_soc_component_update_bits(comp, dec_reset_reg,
+					      BIT(w->shift), 0x0);
+
+		cf = (snd_soc_component_read(comp, tx_mux_ctl_reg) & 0x30) >> 4;
+		hpf_work->tx_hpf_cut_of_freq = cf;
+		if (cf != CF_MIN_3DB_150HZ)
+			snd_soc_component_update_bits(comp, tx_mux_ctl_reg,
+					0x30, CF_MIN_3DB_150HZ << 4);
+		/* High-pass filter on */
+		snd_soc_component_update_bits(comp, tx_mux_ctl_reg, 0x08, 0x00);
+		break;
+	case SND_SOC_DAPM_POST_PMU:
+		snd_soc_component_update_bits(comp, tx_vol_ctl_reg, 0x01, 0x00);
+
+		if (hpf_work->tx_hpf_cut_of_freq != CF_MIN_3DB_150HZ)
+			schedule_delayed_work(&hpf_work->dwork,
+					      msecs_to_jiffies(300));
+		/* The digital gain only takes once the decimator runs */
+		snd_soc_component_write(comp,
+			tx_digital_gain_reg[w->shift + offset],
+			snd_soc_component_read(comp,
+				tx_digital_gain_reg[w->shift + offset]));
+		break;
+	case SND_SOC_DAPM_PRE_PMD:
+		snd_soc_component_update_bits(comp, tx_vol_ctl_reg, 0x01, 0x01);
+		cancel_delayed_work_sync(&hpf_work->dwork);
+		break;
+	case SND_SOC_DAPM_POST_PMD:
+		snd_soc_component_update_bits(comp, tx_mux_ctl_reg, 0x08, 0x08);
+		snd_soc_component_update_bits(comp, tx_mux_ctl_reg, 0x30,
+				hpf_work->tx_hpf_cut_of_freq << 4);
+		break;
+	}
+
 	return 0;
 }
 
@@ -1246,7 +1606,11 @@ static int taiko_codec_enable_aux_pga(struct snd_soc_dapm_widget *w,
 static int wcd9320_codec_enable_mclk(struct snd_soc_dapm_widget *w,
 				     struct snd_kcontrol *kc, int event)
 {
-	pr_debug("%s unimplemented\n", __FUNCTION__);
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+
+	if (event == SND_SOC_DAPM_PRE_PMU)
+		wcd9320_enable_clk_block(comp);
+
 	return 0;
 }
 
@@ -2042,6 +2406,47 @@ static int wcd9320_slim_set_hw_params(struct wcd9320_codec *wcd,
 				      struct wcd_slim_codec_dai_data *dai_data,
 				      int direction);
 
+/*
+ * The decimators that feed the SLIMbus TX ports of a capture DAI run at the
+ * sample rate of the stream. Ports 1-6 can only take their own decimator
+ * (mux value 8), ports 7-10 any of the ten (mux values 8 to 17).
+ */
+static int wcd9320_set_decimator_rate(struct snd_soc_dai *dai, u8 rate_index)
+{
+	struct snd_soc_component *component = dai->component;
+	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(component);
+	struct wcd9320_slim_ch *ch;
+	unsigned int tx_port, decimator;
+	u8 val;
+
+	list_for_each_entry(ch, &wcd->dai[dai->id].slim_ch_list, list) {
+		tx_port = ch->port + 1;
+		if (tx_port > WCD9320_NUM_DECIMATORS) {
+			dev_err(wcd->dev, "Invalid SLIM TX%u port\n", tx_port);
+			return -EINVAL;
+		}
+
+		val = snd_soc_component_read(component,
+				WCD9320_CDC_CONN_TX_SB_B1_CTL + (tx_port - 1));
+		decimator = 0;
+		if (tx_port <= 6) {
+			if ((val & 0x0F) == 0x8)
+				decimator = tx_port;
+		} else {
+			val &= 0x1F;
+			if (val >= 0x8 && val <= 0x11)
+				decimator = val - 0x8 + 1;
+		}
+
+		if (decimator)
+			snd_soc_component_update_bits(component,
+				WCD9320_CDC_TX1_CLK_FS_CTL + 8 * (decimator - 1),
+				0x07, rate_index);
+	}
+
+	return 0;
+}
+
 static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 			   struct snd_pcm_hw_params *params,
 			   struct snd_soc_dai *dai)
@@ -2067,7 +2472,16 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
 
 	pr_debug("taiko_hw_params rate_index=%d\n", rate_index);
 
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		int ret = wcd9320_set_decimator_rate(dai, rate_index);
+
+		if (ret)
+			return ret;
+	}
+
 	list_for_each_entry(ch, &wcd->dai[dai->id].slim_ch_list, list) {
+		if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
+			break;
 		rx_mix1_inp = ch->port + RX_MIX1_INP_SEL_RX1 - 16; //TAIKO_TX_PORT_NUMBER;
 		WARN_ON(rx_mix1_inp < RX_MIX1_INP_SEL_RX1 || rx_mix1_inp > RX_MIX1_INP_SEL_RX7);
 
@@ -2231,26 +2645,7 @@ err:
 static int wcd9320_prepare(struct snd_pcm_substream *substream,
 			   struct snd_soc_dai *dai)
 {
-	struct snd_soc_component *component = dai->component;
-	struct wcd9320_codec *wcd = snd_soc_component_get_drvdata(component);
-
-	if (!wcd->clk_block_on) {
-		/* Bandgap, then the clock buffer on the external MCLK */
-		snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0xD4);
-		snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0xD5);
-		snd_soc_component_write(component, WCD9320_BIAS_CENTRAL_BG_CTL, 0x55);
-
-		snd_soc_component_write(component, WCD9320_CLK_BUFF_EN1, 4);
-		snd_soc_component_write(component, WCD9320_CLK_BUFF_EN1, 5);
-		usleep_range(1000, 1200);
-		snd_soc_component_write(component, WCD9320_CLK_BUFF_EN2, 0);
-		snd_soc_component_write(component, WCD9320_CLK_BUFF_EN2, 4);
-		/* MCLK to the digital core */
-		snd_soc_component_update_bits(component, WCD9320_CDC_CLK_MCLK_CTL,
-					      0x01, 0x01);
-		usleep_range(50, 100);
-		wcd->clk_block_on = true;
-	}
+	wcd9320_enable_clk_block(dai->component);
 
 	return 0;
 }
@@ -3070,7 +3465,8 @@ static const struct snd_soc_dapm_widget wcd9320_dapm_widgets[] = {
 		SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_MIXER_E("HPHL DAC", WCD9320_RX_HPH_L_DAC_CTL, 7, 0,
 		hphl_switch, ARRAY_SIZE(hphl_switch), taiko_hphl_dac_event,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+		SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_PGA_E("HPHR", WCD9320_RX_HPH_CNP_EN, 4, 0, NULL, 0,
 		taiko_hph_pa_event, SND_SOC_DAPM_PRE_PMU |
@@ -3078,7 +3474,8 @@ static const struct snd_soc_dapm_widget wcd9320_dapm_widgets[] = {
 
 	SND_SOC_DAPM_DAC_E("HPHR DAC", NULL, WCD9320_RX_HPH_R_DAC_CTL, 7, 0,
 		taiko_hphr_dac_event,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+		SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 
 	/* Speaker */
 	SND_SOC_DAPM_OUTPUT("LINEOUT1"),
@@ -3705,6 +4102,90 @@ static irqreturn_t wcd9320_slimbus_irq(int irq, void *data)
 	return ret;
 }
 
+/*
+ * Jack detection with the mechanical switch of the socket on HPHL, which the
+ * codec senses by itself (it needs neither MCLK nor the bandgap). The switch
+ * of the Pantech boards is normally open. The detector reports one direction
+ * at a time: bit 1 of MBHC_INSERT_DETECT selects insertion.
+ */
+static void wcd9320_insert_detect_setup(struct wcd9320_codec *wcd, bool ins)
+{
+	/* Off while it is reprogrammed, to avoid a glitch */
+	regmap_update_bits(wcd->regmap, WCD9320_MBHC_INSERT_DETECT, 1, 0);
+	regmap_write(wcd->regmap, WCD9320_MBHC_INSERT_DETECT,
+		     0x6C | (ins ? BIT(1) : 0));
+	regmap_update_bits(wcd->regmap, WCD9320_MBHC_INSERT_DETECT, 1, 1);
+}
+
+static void wcd9320_jack_update(struct wcd9320_codec *wcd)
+{
+	struct snd_soc_jack *jack = wcd->jack ? wcd->jack : &wcd->hs_jack;
+	unsigned int val = 0;
+	bool insert;
+
+	regmap_read(wcd->regmap, WCD9320_MBHC_INSERT_DET_STATUS, &val);
+	insert = !(val & BIT(2));
+	if (insert == wcd->plugged)
+		return;
+
+	wcd->plugged = insert;
+	/*
+	 * Without a plug the microphone bias of the headset is pulled down
+	 * and HPHL is switched to ground.
+	 */
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_2_CTL, 0x01, !insert);
+	regmap_update_bits(wcd->regmap, WCD9320_MBHC_HPH, 0x01, !insert);
+	wcd9320_insert_detect_setup(wcd, !insert);
+
+	/* The kind of plug is not told apart yet: any plug is headphones */
+	snd_soc_jack_report(jack, insert ? SND_JACK_HEADPHONE : 0,
+			    SND_JACK_HEADPHONE);
+	dev_dbg(wcd->dev, "jack %s\n", insert ? "inserted" : "removed");
+}
+
+static irqreturn_t wcd9320_jack_switch_irq(int irq, void *data)
+{
+	struct wcd9320_codec *wcd = data;
+
+	/* Debounce */
+	usleep_range(5000, 5100);
+	wcd9320_jack_update(wcd);
+
+	return IRQ_HANDLED;
+}
+
+static int wcd9320_setup_jack_detect(struct wcd9320_codec *wcd)
+{
+	int irq, ret;
+
+	ret = snd_soc_card_jack_new(wcd->component->card, "Headset Jack",
+				    SND_JACK_HEADPHONE, &wcd->hs_jack);
+	if (ret)
+		return ret;
+
+	irq = regmap_irq_get_virq(wcd->irq_data, WCD9320_IRQ_MBHC_JACK_SWITCH);
+	if (irq < 0)
+		return irq;
+
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_2_CTL, 0x01, 0x01);
+	regmap_update_bits(wcd->regmap, WCD9320_MBHC_HPH, 0x01, 0x01);
+	/* The 10 kOhm switch on HPHL the detector senses through */
+	regmap_update_bits(wcd->regmap, WCD9320_RX_HPH_OCP_CTL, BIT(1), BIT(1));
+
+	ret = devm_request_threaded_irq(wcd->dev, irq, NULL,
+					wcd9320_jack_switch_irq, IRQF_ONESHOT,
+					"wcd9320-jack", wcd);
+	if (ret)
+		return ret;
+
+	wcd9320_insert_detect_setup(wcd, true);
+	/* A plug that was in before */
+	usleep_range(5000, 5100);
+	wcd9320_jack_update(wcd);
+
+	return 0;
+}
+
 static int wcd9320_setup_irqs(struct wcd9320_codec *wcd)
 {
 	int irq, ret, i;
@@ -3727,7 +4208,7 @@ static int wcd9320_setup_irqs(struct wcd9320_codec *wcd)
 		regmap_write(wcd->if_regmap,
 			     WCD9320_SLIM_PGD_PORT_INT_EN0 + i, 0xff);
 
-	return 0;
+	return wcd9320_setup_jack_detect(wcd);
 }
 
 static int wcd9320_codec_probe(struct snd_soc_component *component)
@@ -3772,13 +4253,33 @@ static int wcd9320_codec_probe(struct snd_soc_component *component)
 	regmap_write(wcd->regmap, WCD9320_CDC_CLK_POWER_CTL, 3);
 
 
-	/* replay of writes from taiko_handle_pdata */
-	regmap_update_bits(wcd->regmap, WCD9320_LDO_H_MODE_1, 0x0C, 0xc);
-	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_1_VAL, 0xFC, 0x60);
-	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_2_VAL, 0xFC, 0x9c);
-	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_3_VAL, 0xFC, 0x60);
-	regmap_update_bits(wcd->regmap, WCD9320_MICB_2_CTL, 0x60, 0x20);
+	/*
+	 * The microphone biases, as the vendor tree sets them up on the
+	 * MSM8974 boards: LDO_H at 3.0 V, CFILT1 at 1.8 V for bias 1, CFILT2
+	 * at 2.7 V for bias 2 (the headset), CFILT3 at 2.7 V for biases 3
+	 * and 4, all of them with an external bypass capacitor.
+	 * The CFILT value is k = 44 * mV / 2875 - 4, rounded up.
+	 */
+	regmap_update_bits(wcd->regmap, WCD9320_LDO_H_MODE_1, 0x0C, 0x3 << 2);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_1_VAL, 0xFC, 24 << 2);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_2_VAL, 0xFC, 38 << 2);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_CFILT_3_VAL, 0xFC, 38 << 2);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_1_CTL, 0x60, 0 << 5);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_2_CTL, 0x60, 1 << 5);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_3_CTL, 0x60, 2 << 5);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_4_CTL, 0x60, 2 << 5);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_1_CTL, 0x1E, 0x00);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_2_CTL, 0x1E, 0x00);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_3_CTL, 0x1E, 0x00);
+	regmap_update_bits(wcd->regmap, WCD9320_MICB_4_CTL, 0x1E, 0x00);
 	regmap_write(wcd->regmap, WCD9320_CDC_ANC1_B2_CTL, 1);
+
+	for (i = 0; i < WCD9320_NUM_DECIMATORS; i++) {
+		wcd->tx_hpf_work[i].wcd = wcd;
+		wcd->tx_hpf_work[i].decimator = i + 1;
+		INIT_DELAYED_WORK(&wcd->tx_hpf_work[i].dwork,
+				  wcd9320_tx_hpf_corner_freq_callback);
+	}
 
 	/* setup_irqs */
 
@@ -3797,7 +4298,11 @@ static int wcd9320_codec_probe(struct snd_soc_component *component)
 
 static void wcd9320_codec_remove(struct snd_soc_component *comp)
 {
-	//struct wcd9320_codec *wcd = dev_get_drvdata(comp->dev);
+	struct wcd9320_codec *wcd = dev_get_drvdata(comp->dev);
+	int i;
+
+	for (i = 0; i < WCD9320_NUM_DECIMATORS; i++)
+		cancel_delayed_work_sync(&wcd->tx_hpf_work[i].dwork);
 
 	//wcd9320_clsh_ctrl_free(wcd->clsh_ctrl);
 	//free_irq(regmap_irq_get_virq(wcd->irq_data, WCD9320_IRQ_SLIMBUS), wcd);
@@ -3865,7 +4370,8 @@ static int wcd9320_probe(struct wcd9320_codec *wcd)
 static bool wcd9320_is_volatile_register(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
-	case 0 ... 0x100:
+	/* Page 0: chip status and the interrupt controller */
+	case WCD9320_REG(0x00, 0x00) ... WCD9320_REG(0x00, 0xFF):
 	case WCD9320_MBHC_INSERT_DET_STATUS:
 	case WCD9320_RX_HPH_L_STATUS:
 	case WCD9320_RX_HPH_R_STATUS:
