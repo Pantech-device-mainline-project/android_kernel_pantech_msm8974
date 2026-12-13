@@ -242,8 +242,15 @@ static void ipi_teardown(int cpu)
 	if (WARN_ON_ONCE(!ipi_irq_base))
 		return;
 
-	for (i = 0; i < nr_ipi; i++)
-		disable_percpu_irq(ipi_irq_base + i);
+	/*
+	 * The wakeup IPI stays enabled: where the platform leaves an offline
+	 * CPU in WFI, this IPI is what brings it back, and not every GIC
+	 * ignores the enable bits of its SGIs.
+	 */
+	for (i = 0; i < nr_ipi; i++) {
+		if (i != IPI_WAKEUP)
+			disable_percpu_irq(ipi_irq_base + i);
+	}
 }
 
 /*
