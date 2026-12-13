@@ -91,7 +91,13 @@ static void icedcc_putc(int ch)
 /* The decompressor allows no local symbols in .bss */
 int ramcon_started;
 
-/* Mark the ramoops console zone that earlycon=ramcon carries on */
+#define RAMCON_CAP	(CONFIG_SERIAL_EARLYCON_RAMCON_SIZE - 12)
+
+/*
+ * Write into the ramoops console zone that earlycon=ramcon carries on. The
+ * log that is there stays: it is what the boots before this one left, and
+ * the only trace of a boot that hung.
+ */
 static void ramcon_putstr(const char *ptr)
 {
 	volatile unsigned int *hdr =
@@ -99,15 +105,26 @@ static void ramcon_putstr(const char *ptr)
 	volatile unsigned char *data = (volatile unsigned char *)(hdr + 3);
 
 	if (!ramcon_started) {
-		hdr[0] = 0x43474244;	/* DBGC */
-		hdr[1] = 0;
-		hdr[2] = 0;
 		ramcon_started = 1;
+
+		/* DBGC, the write position and the size, as persistent_ram */
+		if (hdr[0] != 0x43474244 || hdr[2] > RAMCON_CAP ||
+		    hdr[1] > hdr[2]) {
+			hdr[0] = 0x43474244;
+			hdr[1] = 0;
+			hdr[2] = 0;
+		} else {
+			ramcon_putstr("\n\n======== boot ========\n");
+		}
 	}
 
-	while (*ptr)
+	while (*ptr) {
+		if (hdr[1] >= RAMCON_CAP)
+			hdr[1] = 0;
 		data[hdr[1]++] = *ptr++;
-	hdr[2] = hdr[1];
+		if (hdr[2] < hdr[1])
+			hdr[2] = hdr[1];
+	}
 }
 #else
 static inline void ramcon_putstr(const char *ptr) { }

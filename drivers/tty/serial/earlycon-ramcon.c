@@ -19,53 +19,91 @@
 #define RAMCON_SIG	0x43474244	/* DBGC, as in persistent_ram */
 #define RAMCON_PAGES	(FIX_EARLYCON_MEM_END - FIX_EARLYCON_MEM_BASE + 1)
 #define RAMCON_HDR	12
-#define RAMCON_CAP	(RAMCON_PAGES * PAGE_SIZE - RAMCON_HDR)
+#define RAMCON_CAP	(CONFIG_SERIAL_EARLYCON_RAMCON_SIZE - RAMCON_HDR)
+/* One page maps the header, the others the part of the zone to write */
+#define RAMCON_WIN	((RAMCON_PAGES - 1) * PAGE_SIZE)
 
-static void __iomem *ramcon_buf;
+static void __iomem *ramcon_hdr;
+static void __iomem *ramcon_win;
+/* Where in the zone the window starts */
+static u32 ramcon_win_off;
+/* Where the next write goes, as long as nobody else writes */
+static u32 ramcon_pos;
 
 static void ramcon_write(struct console *con, const char *s, unsigned int n)
 {
-	u32 start, size;
+	u32 start, size, off;
 
-	if (!ramcon_buf)
+	if (!ramcon_hdr)
 		return;
 
-	start = readl_relaxed(ramcon_buf + 4);
-	size = readl_relaxed(ramcon_buf + 8);
+	start = readl_relaxed(ramcon_hdr + 4);
+	size = readl_relaxed(ramcon_hdr + 8);
+
+	/*
+	 * ramoops came up: it read what is here for the next boot, emptied
+	 * the zone and writes the whole log of this boot itself.
+	 */
+	if (start != ramcon_pos) {
+		ramcon_hdr = NULL;
+		return;
+	}
 
 	while (n--) {
-		if (start >= RAMCON_CAP)
-			start = 0;
-		writeb_relaxed(*s++, ramcon_buf + RAMCON_HDR + start++);
+		off = RAMCON_HDR + start - ramcon_win_off;
+		if (off >= RAMCON_WIN)
+			break;
+		writeb_relaxed(*s++, ramcon_win + off);
+		start++;
 		if (size < start)
 			size = start;
 	}
 
-	writel_relaxed(start, ramcon_buf + 4);
-	writel_relaxed(size, ramcon_buf + 8);
+	writel_relaxed(start, ramcon_hdr + 4);
+	writel_relaxed(size, ramcon_hdr + 8);
+	ramcon_pos = start;
 }
 
 static int __init ramcon_setup(struct earlycon_device *dev, const char *opt)
 {
 	phys_addr_t base = dev->port.mapbase & PAGE_MASK;
+	u32 start, size;
 	int i;
 
 	if (!base)
 		return -ENODEV;
 
-	/* Lowest virtual address for the first page: map from the top index */
-	for (i = 0; i < RAMCON_PAGES; i++)
-		__set_fixmap(FIX_EARLYCON_MEM_END - i, base + i * PAGE_SIZE,
-			     FIXMAP_PAGE_IO);
-	ramcon_buf = (void __iomem *)fix_to_virt(FIX_EARLYCON_MEM_END);
+	/* The lowest virtual address belongs to the highest index */
+	__set_fixmap(FIX_EARLYCON_MEM_END, base, FIXMAP_PAGE_IO);
+	ramcon_hdr = (void __iomem *)fix_to_virt(FIX_EARLYCON_MEM_END);
 
-	if (readl_relaxed(ramcon_buf) != RAMCON_SIG ||
-	    readl_relaxed(ramcon_buf + 4) > RAMCON_CAP ||
-	    readl_relaxed(ramcon_buf + 8) > RAMCON_CAP) {
-		writel_relaxed(RAMCON_SIG, ramcon_buf);
-		writel_relaxed(0, ramcon_buf + 4);
-		writel_relaxed(0, ramcon_buf + 8);
+	start = readl_relaxed(ramcon_hdr + 4);
+	size = readl_relaxed(ramcon_hdr + 8);
+	if (readl_relaxed(ramcon_hdr) != RAMCON_SIG || size > RAMCON_CAP ||
+	    start > size) {
+		start = 0;
+		size = 0;
+		writel_relaxed(RAMCON_SIG, ramcon_hdr);
+		writel_relaxed(size, ramcon_hdr + 8);
 	}
+
+	/*
+	 * Append to the log of the boots before this one. Close to the end
+	 * of the zone go on from its start, as the log does when it is full.
+	 */
+	ramcon_win_off = (RAMCON_HDR + start) & PAGE_MASK;
+	if (ramcon_win_off + RAMCON_WIN > CONFIG_SERIAL_EARLYCON_RAMCON_SIZE) {
+		ramcon_win_off = 0;
+		start = 0;
+	}
+	writel_relaxed(start, ramcon_hdr + 4);
+	ramcon_pos = start;
+
+	for (i = 1; i < RAMCON_PAGES; i++)
+		__set_fixmap(FIX_EARLYCON_MEM_END - i,
+			     base + ramcon_win_off + (i - 1) * PAGE_SIZE,
+			     FIXMAP_PAGE_IO);
+	ramcon_win = (void __iomem *)fix_to_virt(FIX_EARLYCON_MEM_END - 1);
 
 	dev->con->write = ramcon_write;
 	return 0;
