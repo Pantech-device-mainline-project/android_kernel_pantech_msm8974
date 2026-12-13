@@ -481,6 +481,16 @@
 };
 
 /* The audio DSP and its APR services */
+&remoteproc_mss {
+	firmware-name = "image/mba.b00", "image/modem.mdt";
+
+	mss-supply = <&pm8841_s3>;
+	mx-supply = <&pm8841_s1>;
+	pll-supply = <&pm8941_l12>;
+
+	status = "okay";
+};
+
 &remoteproc_adsp {
 	/* On the modem partition, mounted under the firmware path */
 	firmware-name = "image/adsp.mdt";
