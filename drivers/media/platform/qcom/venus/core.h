@@ -194,6 +194,7 @@ struct venus_format {
  * @ocs:	OF changeset pointer
  * @hwmode_dev:	a flag indicating that HW_CTRL_TRIGGER is used in clock driver
  * @iova_state: a pointer to an array of dma_iova_state entries reserved for restricted IOVA region
+ * @arm_mapping: the IOMMU mapping of the 32-bit ARM DMA API, above the CP region
  */
 struct venus_core {
 	void __iomem *base;
@@ -256,6 +257,7 @@ struct venus_core {
 	struct of_changeset *ocs;
 	bool hwmode_dev;
 	struct dma_iova_state *iova_state;
+	struct dma_iommu_mapping *arm_mapping;
 };
 
 struct vdec_controls {
