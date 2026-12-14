@@ -675,6 +675,20 @@
 			#size-cells = <0>;
 		};
 
+		blsp1_spi1: spi@f9923000 {
+			status = "disabled";
+			compatible = "qcom,spi-qup-v2.1.1";
+			reg = <0xf9923000 0x1000>;
+			interrupts = <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GCC_BLSP1_QUP1_SPI_APPS_CLK>, <&gcc GCC_BLSP1_AHB_CLK>;
+			clock-names = "core", "iface";
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&blsp1_spi1_default>;
+			pinctrl-1 = <&blsp1_spi1_sleep>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
 		blsp1_i2c2: i2c@f9924000 {
 			status = "disabled";
 			compatible = "qcom,i2c-qup-v2.1.1";
@@ -1930,6 +1944,20 @@
 				function = "blsp_i2c8";
 				drive-strength = <2>;
 				bias-pull-up;
+			};
+
+			blsp1_spi1_default: blsp1-spi1-default-state {
+				pins = "gpio0", "gpio1", "gpio2", "gpio3";
+				function = "blsp_spi1";
+				drive-strength = <8>;
+				bias-disable;
+			};
+
+			blsp1_spi1_sleep: blsp1-spi1-sleep-state {
+				pins = "gpio0", "gpio1", "gpio2", "gpio3";
+				function = "gpio";
+				drive-strength = <2>;
+				bias-pull-down;
 			};
 
 			blsp2_spi2_default: blsp2-spi2-default-state {
