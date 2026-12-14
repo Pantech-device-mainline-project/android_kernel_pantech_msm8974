@@ -1900,6 +1900,14 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	int error;
 
 	bdi->irq_event = true;
+
+	/*
+	 * The interrupt wakes a suspended system up, for a cable that is put
+	 * in or taken out: stay up until the change has been looked at and
+	 * those that it is reported to have run.
+	 */
+	pm_wakeup_event(bdi->dev, 1000);
+
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0) {
 		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
