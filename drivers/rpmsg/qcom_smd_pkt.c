@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/poll.h>
+#include <linux/pm_wakeup.h>
 #include <linux/rpmsg.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
@@ -28,6 +29,8 @@
 /* What a port may hold for a reader that does not keep up */
 #define SMD_PKT_MAX_QUEUE		128
 #define SMD_PKT_MAX_WRITE		SZ_64K
+/* The time that a packet keeps the system awake for its reader */
+#define SMD_PKT_WAKEUP_MS		2000
 
 struct smd_pkt_dev {
 	struct miscdevice misc;
@@ -40,6 +43,9 @@ struct smd_pkt_dev {
 	struct sk_buff_head queue;
 	wait_queue_head_t readq;
 	atomic_t users;
+
+	/* Wakes the system up for a packet and keeps it up for its reader */
+	struct wakeup_source *ws;
 };
 
 static void smd_pkt_free(struct kref *ref)
@@ -47,6 +53,7 @@ static void smd_pkt_free(struct kref *ref)
 	struct smd_pkt_dev *pkt = container_of(ref, struct smd_pkt_dev, ref);
 
 	skb_queue_purge(&pkt->queue);
+	wakeup_source_unregister(pkt->ws);
 	kfree(pkt);
 }
 
@@ -74,6 +81,18 @@ static int smd_pkt_cb(struct rpmsg_device *rpdev, void *buf, int len,
 
 	skb_put_data(skb, buf, len);
 	skb_queue_tail(&pkt->queue, skb);
+
+	/*
+	 * The interrupt of the edge is not suspended, so that a packet gets
+	 * here while the system is in suspend to idle, but nothing else says
+	 * that it is to wake up: it would go straight back to sleep with, for
+	 * example, the incoming call that the modem reports waiting in the
+	 * queue until something else wakes it up. As smd_pkt.c of the vendor
+	 * kernels does, wake up and stay so for long enough for the reader,
+	 * which takes a wake lock of its own once it has the packet, to run.
+	 */
+	pm_wakeup_ws_event(pkt->ws, SMD_PKT_WAKEUP_MS, true);
+
 	wake_up_interruptible(&pkt->readq);
 
 	return 0;
@@ -239,6 +258,9 @@ static int smd_pkt_probe(struct rpmsg_device *rpdev)
 	pkt->misc.name = name;
 	pkt->misc.fops = &smd_pkt_fops;
 	pkt->misc.parent = &rpdev->dev;
+
+	/* Without one the port still works, but does not wake the system */
+	pkt->ws = wakeup_source_register(&rpdev->dev, name);
 
 	dev_set_drvdata(&rpdev->dev, pkt);
 
