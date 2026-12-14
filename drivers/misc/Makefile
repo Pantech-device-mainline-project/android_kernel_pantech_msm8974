@@ -18,6 +18,7 @@ obj-$(CONFIG_PHANTOM)		+= phantom.o
 obj-$(CONFIG_RPMB)		+= rpmb-core.o
 obj-$(CONFIG_FC8080)		+= fc8080/
 obj-$(CONFIG_FPC1080)		+= fpc1080.o
+obj-$(CONFIG_QCOM_SSC_TIME)	+= qcom-ssc-time.o
 obj-$(CONFIG_QCOM_COINCELL)	+= qcom-coincell.o
 obj-$(CONFIG_QCOM_FASTRPC)	+= fastrpc.o
 obj-$(CONFIG_SENSORS_BH1770)	+= bh1770glc.o
