@@ -1109,8 +1109,14 @@ out_node:
 
 static int qrtr_send_resume_tx(struct qrtr_cb *cb)
 {
-	struct sockaddr_qrtr remote = { AF_QIPCRTR, cb->src_node, cb->src_port };
-	struct sockaddr_qrtr local = { AF_QIPCRTR, cb->dst_node, cb->dst_port };
+	/*
+	 * From control port to control port, as the IPC router of the vendor
+	 * kernels sends it: the router of the older remote processors takes
+	 * one sent to the port of the sender for data, and sends that port
+	 * nothing more once it has used up its quota.
+	 */
+	struct sockaddr_qrtr remote = { AF_QIPCRTR, cb->src_node, QRTR_PORT_CTRL };
+	struct sockaddr_qrtr local = { AF_QIPCRTR, cb->dst_node, QRTR_PORT_CTRL };
 	struct qrtr_ctrl_pkt *pkt;
 	struct qrtr_node *node;
 	struct sk_buff *skb;
