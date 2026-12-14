@@ -443,13 +443,13 @@
 	status = "okay";
 };
 
-&gpu {
+&venus {
+	firmware-name = "venus.mbn";
 	status = "okay";
 };
 
-/* Venus has no driver here yet: leave its IOMMU off until it does */
-&venus_iommu {
-	status = "disabled";
+&gpu {
+	status = "okay";
 };
 
 /* As downstream: the secure MDP context makes TZ set up its page tables */
