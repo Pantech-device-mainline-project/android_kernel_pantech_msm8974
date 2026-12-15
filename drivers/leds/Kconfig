@@ -912,6 +912,15 @@ config LEDS_SYSCON
 	  devices. This will only work with device tree enabled
 	  devices.
 
+config LEDS_PM8941_FLASH
+	tristate "LED support for the flash of the Qualcomm PM8941"
+	depends on LEDS_CLASS && OF
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	select REGMAP
+	help
+	  The two flash LED outputs of the Qualcomm PM8941, with a torch
+	  mode. The brightness is the current in mA.
+
 config LEDS_PM8058
 	tristate "LED Support for the Qualcomm PM8058 PMIC"
 	depends on MFD_PM8XXX
