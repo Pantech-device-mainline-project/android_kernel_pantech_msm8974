@@ -530,11 +530,9 @@ static u32 venus_hwversion(struct venus_hfi_device *hdev)
 	return major;
 }
 
-static int venus_run(struct venus_hfi_device *hdev)
+static void venus_program_registers(struct venus_hfi_device *hdev)
 {
-	struct device *dev = hdev->core->dev;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
-	int ret;
 
 	/*
 	 * Re-program all of the registers that get reset as a result of
@@ -548,6 +546,14 @@ static int venus_run(struct venus_hfi_device *hdev)
 	writel(0x01, cpu_cs_base + CPU_CS_SCIACMDARG1);
 	if (hdev->sfr.da)
 		writel(hdev->sfr.da, cpu_cs_base + SFR_ADDR);
+}
+
+static int venus_run(struct venus_hfi_device *hdev)
+{
+	struct device *dev = hdev->core->dev;
+	int ret;
+
+	venus_program_registers(hdev);
 
 	ret = venus_boot_core(hdev);
 	if (ret) {
@@ -654,9 +660,12 @@ static int venus_power_off(struct venus_hfi_device *hdev)
 	if (ret)
 		return ret;
 
-	ret = venus_halt_axi(hdev);
-	if (ret)
-		return ret;
+	/* Downstream halts the bus of HFI 1xx only to unload the firmware */
+	if (!IS_V1(hdev->core)) {
+		ret = venus_halt_axi(hdev);
+		if (ret)
+			return ret;
+	}
 
 	hdev->power_enabled = false;
 
@@ -670,11 +679,21 @@ static int venus_power_on(struct venus_hfi_device *hdev)
 	if (hdev->power_enabled)
 		return 0;
 
+	/*
+	 * The resume call starts the firmware: set the bus interface up before
+	 * it, as downstream, and not under the running firmware.
+	 */
+	if (IS_V1(hdev->core))
+		venus_program_registers(hdev);
+
 	ret = venus_set_hw_state_resume(hdev->core);
 	if (ret)
 		goto err;
 
-	ret = venus_run(hdev);
+	if (IS_V1(hdev->core))
+		ret = venus_boot_core(hdev);
+	else
+		ret = venus_run(hdev);
 	if (ret)
 		goto err_suspend;
 
