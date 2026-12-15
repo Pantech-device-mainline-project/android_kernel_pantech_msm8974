@@ -9,6 +9,7 @@
 
 #include "msm_mmu.h"
 #include <linux/kref.h>
+#include <linux/llist.h>
 #include <linux/dma-resv.h>
 #include "drm/drm_exec.h"
 #include "drm/drm_gpuvm.h"
@@ -226,6 +227,9 @@ struct msm_gem_object {
 	 * priv->obj_lock
 	 */
 	struct list_head node;
+
+	/** @free_node: node in msm_drm_private.free_list, once unused */
+	struct llist_node free_node;
 
 	struct page **pages;
 	struct sg_table *sgt;

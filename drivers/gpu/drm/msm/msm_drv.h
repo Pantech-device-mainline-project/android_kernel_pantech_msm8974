@@ -19,6 +19,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/list.h>
+#include <linux/llist.h>
 #include <linux/iommu.h>
 #include <linux/types.h>
 #include <linux/of_graph.h>
@@ -100,6 +101,10 @@ struct msm_drm_private {
 	 */
 	struct list_head objects;
 	struct mutex obj_lock;
+
+	/** @free_list: the GEM objects that @free_work has to free */
+	struct llist_head free_list;
+	struct work_struct free_work;
 
 	/**
 	 * lru:
@@ -240,6 +245,7 @@ void msm_perfcntr_cleanup(struct msm_gpu *gpu);
 unsigned long msm_gem_shrinker_shrink(struct drm_device *dev, unsigned long nr_to_scan);
 #endif
 
+void msm_gem_free_init(struct msm_drm_private *priv);
 int msm_gem_shrinker_init(struct drm_device *dev);
 void msm_gem_shrinker_cleanup(struct drm_device *dev);
 
