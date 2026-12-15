@@ -52,7 +52,18 @@ struct ams529_ef63 {
 	bool on;
 	bool ddi_known;
 	enum ams529_ef63_ddi ddi;
+
+	/* Takes the panel out of the idle (8 colour) mode, see idle_work() */
+	struct delayed_work idle_work;
 };
+
+/*
+ * A DSI lane error now and then corrupts a command into Enter Idle Mode,
+ * and the panel drops to 8 colours (power mode 0xdc instead of 0x9c) until
+ * it is reset. Exit Idle Mode is harmless when not idle: send it with every
+ * brightness change and every few seconds while the panel is on.
+ */
+#define AMS529_EF63_IDLE_CHECK	msecs_to_jiffies(3000)
 
 /* Gamma (0xca) of each of the 32 levels: 3 x 9 bits, then 27 bytes */
 static const u16 ams529_ef63_gamma[32][30] = {
@@ -323,6 +334,8 @@ static void ams529_ef63_set_level(struct ams529_ef63 *ctx, int level)
 		break;
 	}
 
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_EXIT_IDLE_MODE);
+
 	/* The V255 of red, green and blue in 9 bits, then 8 bits each */
 	gamma[0] = 0xca;
 	for (i = 0; i < 3; i++) {
@@ -382,6 +395,19 @@ static void ams529_ef63_read_ddi(struct ams529_ef63 *ctx)
 		 ctx->ddi == AMS529_EF63_DDI_MAGNA ? "Magna" :
 		 ctx->ddi == AMS529_EF63_DDI_LSI ? "Samsung" :
 		 "Samsung, new revision");
+}
+
+static void ams529_ef63_idle_work(struct work_struct *work)
+{
+	struct ams529_ef63 *ctx = container_of(to_delayed_work(work),
+					       struct ams529_ef63, idle_work);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	guard(mutex)(&ctx->lock);
+	if (!ctx->on)
+		return;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_EXIT_IDLE_MODE);
+	schedule_delayed_work(&ctx->idle_work, AMS529_EF63_IDLE_CHECK);
 }
 
 static int ams529_ef63_bl_update_status(struct backlight_device *bl)
@@ -490,6 +516,7 @@ static int ams529_ef63_prepare(struct drm_panel *panel)
 		ams529_ef63_set_level(ctx, ctx->backlight->props.brightness);
 		ctx->on = true;
 	}
+	schedule_delayed_work(&ctx->idle_work, AMS529_EF63_IDLE_CHECK);
 
 	return 0;
 }
@@ -500,6 +527,7 @@ static int ams529_ef63_unprepare(struct drm_panel *panel)
 
 	scoped_guard(mutex, &ctx->lock)
 		ctx->on = false;
+	cancel_delayed_work_sync(&ctx->idle_work);
 
 	ams529_ef63_off(ctx);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -578,6 +606,8 @@ static int ams529_ef63_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
+
+	INIT_DELAYED_WORK(&ctx->idle_work, ams529_ef63_idle_work);
 
 	ret = devm_mutex_init(dev, &ctx->lock);
 	if (ret)
