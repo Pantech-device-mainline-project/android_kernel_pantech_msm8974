@@ -445,15 +445,20 @@ static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
 	 * under the same ASID: drop them before the new tables go live.
 	 */
 	iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIASID, ctx->asid);
-	iommu_writel(ctx, ARM_SMMU_CB_TLBSYNC, 0);
-	if (readl_poll_timeout(ctx->base + ARM_SMMU_CB_TLBSTATUS, val,
-			       !(val & 0x1), 0, 5000000))
-		dev_err(ctx->dev, "timeout waiting for TLB SYNC\n");
 
 	/* SCTLR */
 	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr);
 
 	qcom_iommu_unhalt(qcom_iommu);
+
+	/*
+	 * Only sync once the micro-MMU runs again: the sync waits for the
+	 * transactions in flight, and those the halt holds back never retire.
+	 */
+	iommu_writel(ctx, ARM_SMMU_CB_TLBSYNC, 0);
+	if (readl_poll_timeout(ctx->base + ARM_SMMU_CB_TLBSTATUS, val,
+			       !(val & 0x1), 0, 5000000))
+		dev_err(ctx->dev, "timeout waiting for TLB SYNC\n");
 }
 
 /*
