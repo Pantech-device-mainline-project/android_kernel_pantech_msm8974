@@ -138,6 +138,14 @@ struct msm_gem_vm {
 	bool managed;
 
 	/**
+	 * @guard: a page of zeroes mapped after each vma, or NULL
+	 *
+	 * For the GPUs that prefetch past the end of a buffer.  Only used for
+	 * kernel managed VMs.
+	 */
+	struct sg_table *guard;
+
+	/**
 	 * @unusable: True if the VM has turned unusable because something
 	 * bad happened during an asynchronous request.
 	 *
@@ -159,6 +167,7 @@ struct msm_gem_vm {
 struct drm_gpuvm *
 msm_gem_vm_create(struct drm_device *drm, struct msm_mmu *mmu, const char *name,
 		  u64 va_start, u64 va_size, bool managed);
+int msm_gem_vm_add_guard(struct drm_gpuvm *gpuvm);
 
 void msm_gem_vm_close(struct drm_gpuvm *gpuvm);
 void msm_gem_vm_unusable(struct drm_gpuvm *gpuvm);

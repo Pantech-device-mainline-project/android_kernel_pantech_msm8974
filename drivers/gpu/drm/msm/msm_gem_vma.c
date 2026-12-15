@@ -163,6 +163,11 @@ msm_gem_vm_free(struct drm_gpuvm *gpuvm)
 	drm_mm_takedown(&vm->mm);
 	if (vm->mmu)
 		vm->mmu->funcs->destroy(vm->mmu);
+	if (vm->guard) {
+		__free_page(sg_page(vm->guard->sgl));
+		sg_free_table(vm->guard);
+		kfree(vm->guard);
+	}
 	dma_fence_put(vm->last_fence);
 	put_pid(vm->pid);
 	kfree(vm->log);
@@ -264,6 +269,12 @@ vm_map_op(struct msm_gem_vm *vm, const struct msm_vm_map_op *op)
 				   op->range, op->prot);
 }
 
+/* The size of the page after a vma, if there is one */
+static u64 vm_guard_size(const struct msm_gem_vm *vm)
+{
+	return vm->guard ? PAGE_SIZE : 0;
+}
+
 /* Actually unmap memory for the vma */
 void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
 {
@@ -284,7 +295,7 @@ void msm_gem_vma_unmap(struct drm_gpuva *vma, const char *reason)
 
 	vm_unmap_op(vm, &(struct msm_vm_unmap_op){
 		.iova = vma->va.addr,
-		.range = vma->va.range,
+		.range = vma->va.range + vm_guard_size(vm),
 		.reason = reason,
 	});
 
@@ -331,6 +342,22 @@ msm_gem_vma_map(struct drm_gpuva *vma, int prot, struct sg_table *sgt)
 		.sgt = sgt,
 		.prot = prot,
 	});
+
+	if (!ret && vm->guard) {
+		ret = vm_map_op(vm, &(struct msm_vm_map_op){
+			.iova = vma->va.addr + vma->va.range,
+			.range = PAGE_SIZE,
+			.sgt = vm->guard,
+			.prot = IOMMU_READ,
+		});
+		if (ret) {
+			vm_unmap_op(vm, &(struct msm_vm_unmap_op){
+				.iova = vma->va.addr,
+				.range = vma->va.range,
+				.reason = "guard",
+			});
+		}
+	}
 
 	if (!vm->managed)
 		mutex_unlock(&vm->mmu_lock);
@@ -389,7 +416,8 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 		BUG_ON(offset != 0);
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						obj->size, PAGE_SIZE, 0,
+						obj->size + vm_guard_size(vm),
+						PAGE_SIZE, 0,
 						range_start, range_end, 0);
 
 		if (ret)
@@ -892,6 +920,52 @@ err_free_dummy:
 err_free_vm:
 	kfree(vm);
 	return ERR_PTR(ret);
+}
+
+/**
+ * msm_gem_vm_add_guard() - Map a page of zeroes after each vma
+ * @gpuvm: the kernel managed VM, without a vma yet
+ *
+ * Returns: zero on success or a negative errno on failure.
+ */
+int msm_gem_vm_add_guard(struct drm_gpuvm *gpuvm)
+{
+	struct msm_gem_vm *vm = to_msm_vm(gpuvm);
+	struct sg_table *sgt;
+	struct page *page;
+	int ret;
+
+	if (WARN_ON(!vm->managed || vm->guard))
+		return -EINVAL;
+
+	sgt = kzalloc_obj(*sgt);
+	if (!sgt)
+		return -ENOMEM;
+
+	ret = sg_alloc_table(sgt, 1, GFP_KERNEL);
+	if (ret)
+		goto err_free;
+
+	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!page) {
+		ret = -ENOMEM;
+		goto err_free_table;
+	}
+	sg_set_page(sgt->sgl, page, PAGE_SIZE, 0);
+
+	/* the GPU does not snoop the zeroes in the caches of the CPU */
+	dma_map_sgtable(gpuvm->drm->dev, sgt, DMA_TO_DEVICE, 0);
+	dma_unmap_sgtable(gpuvm->drm->dev, sgt, DMA_TO_DEVICE, 0);
+
+	vm->guard = sgt;
+
+	return 0;
+
+err_free_table:
+	sg_free_table(sgt);
+err_free:
+	kfree(sgt);
+	return ret;
 }
 
 /**
