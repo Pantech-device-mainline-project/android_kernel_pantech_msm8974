@@ -23,6 +23,9 @@
 	 A3XX_INT0_CACHE_FLUSH_TS |        \
 	 A3XX_INT0_UCHE_OOB_ACCESS)
 
+#define A3XX_RBBM_CTL_RESET_PWR_CTR1		BIT(1)
+#define A3XX_RBBM_CTL_ENABLE_PWR_CTR1		BIT(17)
+
 extern bool hang_debug;
 
 #define A3XX_VBIF_XIN_HALT_CTRL0_MASK	GENMASK(5, 0)
@@ -504,6 +507,10 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	/* Turn on performance counters: */
 	gpu_write(gpu, REG_A3XX_RBBM_PERFCTR_CTL, 0x01);
 
+	/* The one of the cycles the GPU is busy for, from 0 */
+	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_RESET_PWR_CTR1);
+	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_ENABLE_PWR_CTR1);
+
 	gpu_write(gpu, REG_A3XX_RBBM_INT_0_MASK, A3XX_INT0_MASK);
 
 	ret = adreno_hw_init(gpu);
@@ -741,7 +748,7 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 {
 	u64 busy_cycles;
 
-	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_RBBM_1_LO);
+	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_PWR_1_LO);
 	*out_sample_rate = clk_get_rate(gpu->core_clk);
 
 	return busy_cycles;
