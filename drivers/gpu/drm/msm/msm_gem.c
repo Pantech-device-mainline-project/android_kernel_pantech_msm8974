@@ -44,6 +44,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
+	atomic_inc(&to_msm_bo(obj)->handles);
 	msm_gem_vma_get(obj);
 	update_ctx_mem(file, obj->size);
 	return 0;
@@ -58,13 +59,13 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	struct msm_drm_private *priv = obj->dev->dev_private;
 	struct drm_gpuvm *vm = ctx->vm;
 	struct drm_exec exec;
+	bool global_vm = priv->gpu && !priv->gpu->funcs->create_private_vm;
+	bool last = atomic_dec_and_test(&to_msm_bo(obj)->handles);
 
 	update_ctx_mem(file, -obj->size);
 	msm_gem_vma_put(obj);
 
-	if (priv->gpu && !priv->gpu->funcs->create_private_vm) {
-		bool last;
-
+	if (global_vm) {
 		/*
 		 * Without private address spaces every context uses the
 		 * global VM: another context may still be using the mapping
@@ -79,11 +80,6 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 		 * compositor that only puts the buffer on a plane has no VM
 		 * of its own yet.
 		 */
-		mutex_lock(&obj->dev->object_name_lock);
-		/* The handle that is being closed still counts */
-		last = obj->handle_count <= 1;
-		mutex_unlock(&obj->dev->object_name_lock);
-
 		if (!last)
 			return;
 
@@ -114,7 +110,13 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 			      MAX_SCHEDULE_TIMEOUT);
 
 	msm_gem_lock_vm_and_obj(&exec, obj, vm);
-	put_iova_spaces(obj, vm, true, "close");
+	/*
+	 * Another context may have opened the buffer during the wait above, and
+	 * userspace asks for the iova only once: it has to stay valid then.
+	 * Later openers take these locks to get it, and see a new mapping.
+	 */
+	if (!global_vm || !atomic_read(&to_msm_bo(obj)->handles))
+		put_iova_spaces(obj, vm, true, "close");
 	drm_exec_fini(&exec);     /* drop locks */
 }
 
