@@ -280,11 +280,13 @@ static int qcom_icc_rpm_set(struct qcom_icc_node *qn, u64 *bw, bool ignore_enxio
 						    RPM_BUS_MASTER_REQ,
 						    qn->mas_rpm_id,
 						    bw_bps);
-			if (ret) {
+			if (ret == -ENXIO && ignore_enxio) {
+				/* The RPM does not have it: do not ask again */
+				qn->mas_rpm_id = -1;
+			} else if (ret) {
 				pr_err("qcom_icc_rpm_smd_send mas %d error %d\n",
 				       qn->mas_rpm_id, ret);
-				if (ret != -ENXIO || !ignore_enxio)
-					return ret;
+				return ret;
 			}
 		}
 
@@ -293,11 +295,13 @@ static int qcom_icc_rpm_set(struct qcom_icc_node *qn, u64 *bw, bool ignore_enxio
 						    RPM_BUS_SLAVE_REQ,
 						    qn->slv_rpm_id,
 						    bw_bps);
-			if (ret) {
+			if (ret == -ENXIO && ignore_enxio) {
+				/* The RPM does not have it: do not ask again */
+				qn->slv_rpm_id = -1;
+			} else if (ret) {
 				pr_err("qcom_icc_rpm_smd_send slv %d error %d\n",
 				       qn->slv_rpm_id, ret);
-				if (ret != -ENXIO || !ignore_enxio)
-					return ret;
+				return ret;
 			}
 		}
 	}
