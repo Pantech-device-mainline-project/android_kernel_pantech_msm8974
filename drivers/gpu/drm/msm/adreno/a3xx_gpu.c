@@ -471,7 +471,8 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, 0x00030000);
 
 	/* Turn on hang detection - this spews a lot of useful information
-	 * into the RBBM registers on a hang:
+	 * into the RBBM registers on a hang. Downstream waits longer on an
+	 * a330v2, which is clocked higher.
 	 */
 	if (adreno_is_a330v2(adreno_gpu))
 		gpu_write(gpu, REG_A3XX_RBBM_INTERFACE_HANG_INT_CTL, 0x8000ffff);
@@ -841,6 +842,20 @@ a3xx_create_vm(struct msm_gpu *gpu, struct platform_device *pdev)
 	return vm;
 }
 
+static bool a3xx_opp_has_bw(struct device *dev, unsigned long freq)
+{
+	struct dev_pm_opp *opp = dev_pm_opp_find_freq_exact(dev, freq, true);
+	bool has_bw;
+
+	if (IS_ERR(opp))
+		return false;
+
+	has_bw = dev_pm_opp_get_bw(opp, true, 0);
+	dev_pm_opp_put(opp);
+
+	return has_bw;
+}
+
 static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 {
 	struct a3xx_gpu *a3xx_gpu = NULL;
@@ -899,12 +914,14 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 
 
 	/*
-	 * Set the ICC path to maximum speed for now by multiplying the fastest
-	 * frequency by the bus width (8). We'll want to scale this later on to
-	 * improve battery life.
+	 * Where the OPPs have the bandwidth, the paths are scaled with the
+	 * clock.  Otherwise set the ICC path to maximum speed for now by
+	 * multiplying the fastest frequency by the bus width (8).
 	 */
-	icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
-	icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	if (!a3xx_opp_has_bw(&pdev->dev, gpu->fast_rate)) {
+		icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+		icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	}
 
 	return gpu;
 
