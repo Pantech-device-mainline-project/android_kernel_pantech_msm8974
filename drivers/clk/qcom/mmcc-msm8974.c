@@ -2401,6 +2401,11 @@ static struct gdsc oxili_gdsc = {
 	.cxc_count = 1,
 	.pd = {
 		.name = "oxili",
+		/*
+		 * Switch it together with oxilicx from the start: the GPU does
+		 * not come up again if only that one was off.
+		 */
+		.flags = GENPD_FLAG_NO_STAY_ON,
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 };
