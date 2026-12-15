@@ -85,7 +85,21 @@ static int smp_request_block(struct mdp5_smp *smp,
 	}
 
 	for (i = 0; i < nblks; i++) {
-		int blk = find_first_zero_bit(state->state, cnt);
+		mdp5_smp_state_t busy;
+		int blk;
+
+		/*
+		 * The blocks of a released pipe are still fetched from until
+		 * the commit completes, so only take them if there are no
+		 * others.
+		 */
+		bitmap_or(busy, state->state, state->pending, cnt);
+		blk = find_first_zero_bit(busy, cnt);
+		if (blk >= cnt) {
+			blk = find_first_zero_bit(state->state, cnt);
+			clear_bit(blk, state->pending);
+		}
+
 		set_bit(blk, cs);
 		set_bit(blk, state->state);
 	}
@@ -155,6 +169,17 @@ uint32_t mdp5_smp_calculate(struct mdp5_smp *smp,
 	return blkcfg;
 }
 
+/* Does each client of a pipe with @have get the blocks that @need asks for? */
+bool mdp5_smp_covers(uint32_t have, uint32_t need)
+{
+	for (; need; have >>= 8, need >>= 8) {
+		if ((have & 0xff) < (need & 0xff))
+			return false;
+	}
+
+	return true;
+}
+
 int mdp5_smp_assign(struct mdp5_smp *smp, struct mdp5_smp_state *state,
 		enum mdp5_pipe pipe, uint32_t blkcfg)
 {
@@ -181,6 +206,11 @@ int mdp5_smp_assign(struct mdp5_smp *smp, struct mdp5_smp_state *state,
 	}
 
 	state->assigned |= (1 << pipe);
+	/*
+	 * A pipe that another plane gets in the commit that released it is in
+	 * use again: _complete_commit() must not clear its FIFO watermarks.
+	 */
+	state->released &= ~(1 << pipe);
 
 	return 0;
 }
@@ -195,6 +225,9 @@ void mdp5_smp_release(struct mdp5_smp *smp, struct mdp5_smp_state *state,
 	for (i = 0; i < pipe2nclients(pipe); i++) {
 		u32 cid = pipe2client(pipe, i);
 		void *cs = state->client_state[cid];
+
+		/* keep them from the other clients until _complete_commit() */
+		bitmap_or(state->pending, state->pending, cs, cnt);
 
 		/* update global state: */
 		bitmap_andnot(state->state, state->state, cs, cnt);
@@ -308,6 +341,7 @@ void mdp5_smp_prepare_commit(struct mdp5_smp *smp, struct mdp5_smp_state *state)
 void mdp5_smp_complete_commit(struct mdp5_smp *smp, struct mdp5_smp_state *state)
 {
 	enum mdp5_pipe pipe;
+	mdp5_smp_state_t freed;
 
 	for_each_set_bit(pipe, &state->released, sizeof(state->released) * 8) {
 		DBG("release %s", pipe2name(pipe));
@@ -316,7 +350,18 @@ void mdp5_smp_complete_commit(struct mdp5_smp *smp, struct mdp5_smp_state *state
 
 	write_smp_fifo_regs(smp);
 
+	/*
+	 * Take the blocks away from the released clients in the hardware too.
+	 * Otherwise a client that gets others later has both, and loses the
+	 * old ones while it scans out once they are given to somebody else.
+	 */
+	if (bitmap_andnot(freed, state->pending, state->state, smp->blk_cnt)) {
+		update_smp_state(smp, CID_UNUSED, &freed);
+		write_smp_alloc_regs(smp);
+	}
+
 	state->released = 0;
+	bitmap_zero(state->pending, smp->blk_cnt);
 }
 
 void mdp5_smp_dump(struct mdp5_smp *smp, struct drm_printer *p,
