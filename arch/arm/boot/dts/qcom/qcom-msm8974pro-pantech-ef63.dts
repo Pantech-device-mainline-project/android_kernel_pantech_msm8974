@@ -599,6 +599,9 @@
 
 /* Wi-Fi, Bluetooth and FM of the WCN3680, through the Pronto */
 &pronto {
+	/* The MX voltage of v2, 1.2875 V, is out of the range of pm8841_s1 */
+	compatible = "qcom,pronto-v1-pil", "qcom,pronto";
+
 	vddmx-supply = <&pm8841_s1>;
 	vddpx-supply = <&pm8941_s3>;
 
