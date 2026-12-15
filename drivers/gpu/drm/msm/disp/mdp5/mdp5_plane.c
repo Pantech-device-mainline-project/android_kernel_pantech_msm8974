@@ -172,6 +172,14 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	DBG("%s: check (%d -> %d)", plane->name,
 			plane_enabled(old_state), plane_enabled(state));
 
+	ret = mdp5_pipe_check_owner(state->state, plane, &mdp5_state->hwpipe);
+	if (ret)
+		return ret;
+
+	ret = mdp5_pipe_check_owner(state->state, plane, &mdp5_state->r_hwpipe);
+	if (ret)
+		return ret;
+
 	max_width = config->hw->lm.max_width << 16;
 	max_height = config->hw->lm.max_height << 16;
 
