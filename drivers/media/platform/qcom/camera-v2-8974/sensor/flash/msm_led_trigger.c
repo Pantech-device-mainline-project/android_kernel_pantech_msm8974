@@ -19,11 +19,10 @@
 
 #ifdef CONFIG_PANTECH_CAMERA
 /*
- * The PM8941 flash of the Pantech phones is switched between its torch
- * and flash modes by the LED driver, and runs at half the current given
+ * The PM8941 flash of the Pantech phones runs at half the current given
  * in the device tree.
  */
-/* The torch mode of the PM8941 flash, which has no driver here */
+/* leds-pm8941-flash takes the mode from the LED that is on */
 #define LED_SET_TORCH_MODE(on)	do { } while (0)
 #define LED_CURRENT(c)		((c) / 2)
 

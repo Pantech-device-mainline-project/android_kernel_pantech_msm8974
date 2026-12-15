@@ -15,7 +15,7 @@
  *    the stack would mux them as GPIOs if it requested them, so they are
  *    gone from the GPIO lists, and the indices into those moved down.
  *  - The IOMMU contexts are client devices of the VFE and JPEG SMMUs.
- *  - The flash, a PM8941 flash LED without a driver here, is left out.
+ *  - The sources of the flash are the LEDs of leds-pm8941-flash.
  */
 
 / {
@@ -30,6 +30,33 @@
 		compatible = "qcom,camv2-gdsc-regulator";
 		regulator-name = "gdsc_jpeg";
 		power-domains = <&mmcc CAMSS_JPEG_GDSC>;
+	};
+};
+
+&pm8941_chg_boost {
+	status = "okay";
+};
+
+/* The currents in mA, of which camera_v2 takes the half for this phone */
+&pm8941_flash {
+	status = "okay";
+
+	pm8941_flash0: led@0 {
+		reg = <0>;
+		linux,default-trigger = "flash0_trigger";
+		qcom,current = <800>;
+	};
+
+	pm8941_flash1: led@1 {
+		reg = <1>;
+		linux,default-trigger = "flash1_trigger";
+		qcom,current = <800>;
+	};
+
+	pm8941_torch: led@2 {
+		reg = <2>;
+		linux,default-trigger = "torch_trigger";
+		qcom,current = <400>;
 	};
 };
 
@@ -60,6 +87,13 @@
 };
 
 &soc {
+	led_flash0: qcom,camera-led-flash {
+		cell-index = <0>;
+		compatible = "qcom,camera-led-flash";
+		qcom,flash-source = <&pm8941_flash0 &pm8941_flash1>;
+		qcom,torch-source = <&pm8941_torch>;
+	};
+
 	/* The IOMMU contexts, by the names camera_v2 asks for */
 	camera-iommu-vfe {
 		compatible = "qcom,camv2-iommu-ctx";
@@ -493,6 +527,7 @@
 			qcom,csid-sd-index = <0>;
 			qcom,actuator-src = <&actuator0>;
 			qcom,eeprom-src = <&eeprom0>;
+			qcom,led-flash-src = <&led_flash0>;
 			qcom,mount-angle = <90>;
 			qcom,sensor-name = "imx214";
 			qcom,ois-supported;

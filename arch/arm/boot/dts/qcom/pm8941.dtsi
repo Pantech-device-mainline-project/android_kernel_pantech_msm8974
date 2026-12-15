@@ -183,6 +183,15 @@
 			qcom,external-resistor-micro-ohms = <10000>;
 		};
 
+		pm8941_chg_boost: regulator@1500 {
+			compatible = "qcom,pm8941-chg-boost";
+			reg = <0x1500>;
+			regulator-name = "pm8941-chg-boost";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+			status = "disabled";
+		};
+
 		pm8941_coincell: charger@2800 {
 			compatible = "qcom,pm8941-coincell";
 			reg = <0x2800>;
@@ -209,6 +218,15 @@
 		pm8941_vib: vibrator@c000 {
 			compatible = "qcom,pm8916-vib";
 			reg = <0xc000>;
+			status = "disabled";
+		};
+
+		pm8941_flash: led-controller@d300 {
+			compatible = "qcom,pm8941-flash-led";
+			reg = <0xd300>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			flash-boost-supply = <&pm8941_chg_boost>;
 			status = "disabled";
 		};
 
