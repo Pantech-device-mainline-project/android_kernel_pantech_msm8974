@@ -236,13 +236,12 @@ static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
 
 	for (i = 0; i < fwspec->num_ids; i++) {
 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+		unsigned long va = (iova & ~0xfffUL) | ctx->asid;
 		size_t s = size;
 
-		iova = (iova >> 12) << 12;
-		iova |= ctx->asid;
 		do {
-			iommu_writel(ctx, reg, iova);
-			iova += granule;
+			iommu_writel(ctx, reg, va);
+			va += granule;
 		} while (s -= granule);
 	}
 }
@@ -782,6 +781,29 @@ static void qcom_iommu_iotlb_sync(struct iommu_domain *domain,
 	qcom_iommu_flush_iotlb_all(domain);
 }
 
+/*
+ * The instances that the OS manages keep using what they fetched before the
+ * map, so drop it, as the vendor driver does after each map. There is nothing
+ * to drop while the IOMMU is off.
+ */
+static int qcom_iommu_iotlb_sync_map(struct iommu_domain *domain,
+				     unsigned long iova, size_t size)
+{
+	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
+	struct qcom_iommu_dev *qcom_iommu = qcom_domain->iommu;
+
+	if (!qcom_iommu || !qcom_iommu->cfg || !qcom_iommu->non_secure)
+		return 0;
+
+	if (pm_runtime_get_if_active(qcom_iommu->dev) <= 0)
+		return 0;
+
+	qcom_iommu_tlb_inv_context(qcom_domain);
+	pm_runtime_put(qcom_iommu->dev);
+
+	return 0;
+}
+
 static phys_addr_t qcom_iommu_iova_to_phys(struct iommu_domain *domain,
 					   dma_addr_t iova)
 {
@@ -895,6 +917,7 @@ static const struct iommu_ops qcom_iommu_ops = {
 		.unmap_pages	= qcom_iommu_unmap,
 		.flush_iotlb_all = qcom_iommu_flush_iotlb_all,
 		.iotlb_sync	= qcom_iommu_iotlb_sync,
+		.iotlb_sync_map	= qcom_iommu_iotlb_sync_map,
 		.iova_to_phys	= qcom_iommu_iova_to_phys,
 		.free		= qcom_iommu_domain_free,
 	}
