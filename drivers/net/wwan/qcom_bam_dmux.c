@@ -372,23 +372,6 @@ static netdev_tx_t bam_dmux_netdev_start_xmit(struct sk_buff *skb,
 	struct bam_dmux_skb_dma *skb_dma;
 	int active, ret;
 
-#ifdef CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT
-	if (READ_ONCE(bndev->qos)) {
-		struct bam_dmux_qos_hdr *qos;
-
-		if (skb_cow_head(skb, sizeof(*qos) + sizeof(struct bam_dmux_hdr))) {
-			dev_kfree_skb_any(skb);
-			return NETDEV_TX_OK;
-		}
-
-		/* As the vendor kernel: the flow is the mark of the packet */
-		qos = skb_push(skb, sizeof(*qos));
-		qos->version = 1;
-		qos->flags = 0;
-		qos->flow_id = cpu_to_le32(skb->mark);
-	}
-#endif
-
 	skb_dma = bam_dmux_tx_queue(dmux, skb);
 	if (!skb_dma)
 		return NETDEV_TX_BUSY;
