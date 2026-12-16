@@ -18,6 +18,7 @@
 #include <linux/workqueue.h>
 #include <linux/i2c.h>
 #include <linux/extcon-provider.h>
+#include <linux/gpio/consumer.h>
 
 #define	BQ24190_MANUFACTURER	"Texas Instruments"
 
@@ -225,9 +226,11 @@ struct bq24190_dev_info {
 	struct i2c_client		*client;
 	struct device			*dev;
 	struct extcon_dev		*edev;
+	struct gpio_desc		*psel;
 	struct power_supply		*charger;
 	struct power_supply		*battery;
 	struct delayed_work		input_current_limit_work;
+	struct delayed_work		status_work;
 	char				model_name[I2C_NAME_SIZE];
 	bool				initialized;
 	bool				irq_event;
@@ -260,6 +263,7 @@ struct bq24190_chip_info {
 
 static int bq24190_charger_set_charge_type(struct bq24190_dev_info *bdi,
 					   const union power_supply_propval *val);
+static void bq24190_charger_external_power_changed(struct power_supply *psy);
 
 static const unsigned int bq24190_usb_extcon_cable[] = {
 	EXTCON_USB,
@@ -560,6 +564,8 @@ static int bq24190_set_otg_vbus(struct bq24190_dev_info *bdi, bool enable)
 	else
 		ret = bq24190_charger_set_charge_type(bdi, &val);
 
+	/* There is no interrupt for VBUS of its own */
+	mod_delayed_work(system_percpu_wq, &bdi->status_work, HZ);
 	pm_runtime_put_autosuspend(bdi->dev);
 
 	return ret;
@@ -1500,6 +1506,26 @@ static void bq24190_input_current_limit_work(struct work_struct *work)
 	if (ret)
 		return;
 
+	/*
+	 * What the chip itself limits a source to: 500 mA as a host, 3 A as a
+	 * charger. It takes that over when the pin changes, so set it first.
+	 * A host gives what it can with VBUS at 4.68 V or more, a charger at
+	 * 4.52 V: both above the battery, below which the input is lost.
+	 */
+	if (bdi->psel) {
+		bool host = val.intval < 2000000;
+
+		gpiod_set_value_cansleep(bdi->psel, host);
+		msleep(20);
+		if (!pm_runtime_resume_and_get(bdi->dev)) {
+			bq24190_write_mask(bdi, BQ24190_REG_ISC,
+					   BQ24190_REG_ISC_VINDPM_MASK,
+					   BQ24190_REG_ISC_VINDPM_SHIFT,
+					   host ? 10 : 8);
+			pm_runtime_put_autosuspend(bdi->dev);
+		}
+	}
+
 	bq24190_charger_set_property(bdi->charger,
 				     POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 				     &val);
@@ -1565,6 +1591,26 @@ static const struct power_supply_desc bq24190_charger_desc = {
 
 /* Battery power supply property routines */
 
+static bool bq24190_battery_is_full(struct bq24190_dev_info *bdi)
+{
+	union power_supply_propval val;
+	struct power_supply *gauge;
+	int ret;
+
+	if (!device_property_present(bdi->dev, "ti,fuel-gauge"))
+		return false;
+
+	gauge = power_supply_get_by_reference(dev_fwnode(bdi->dev),
+					      "ti,fuel-gauge");
+	if (IS_ERR_OR_NULL(gauge))
+		return false;
+
+	ret = power_supply_get_property(gauge, POWER_SUPPLY_PROP_CAPACITY, &val);
+	power_supply_put(gauge);
+
+	return !ret && val.intval >= 100;
+}
+
 static int bq24190_battery_get_status(struct bq24190_dev_info *bdi,
 		union power_supply_propval *val)
 {
@@ -1601,7 +1647,10 @@ static int bq24190_battery_get_status(struct bq24190_dev_info *bdi,
 			break;
 		case 0x1: /* Pre-charge */
 		case 0x2: /* Fast Charging */
-			status = POWER_SUPPLY_STATUS_CHARGING;
+			/* A battery at 100 % is only topped up */
+			status = bq24190_battery_is_full(bdi) ?
+				POWER_SUPPLY_STATUS_FULL :
+				POWER_SUPPLY_STATUS_CHARGING;
 			break;
 		case 0x3: /* Charge Termination Done */
 			status = POWER_SUPPLY_STATUS_FULL;
@@ -1877,6 +1926,11 @@ static void bq24190_check_status(struct bq24190_dev_info *bdi)
 					ret);
 		}
 
+		/* The chip forgets the limit of the input with the power */
+		if (!(bdi->ss_reg & BQ24190_REG_SS_PG_STAT_MASK) &&
+				(ss_reg & BQ24190_REG_SS_PG_STAT_MASK))
+			bq24190_charger_external_power_changed(bdi->charger);
+
 		if ((bdi->ss_reg & battery_mask_ss) != (ss_reg & battery_mask_ss))
 			alert_battery = true;
 		if ((bdi->ss_reg & ~battery_mask_ss) != (ss_reg & ~battery_mask_ss))
@@ -1894,6 +1948,17 @@ static void bq24190_check_status(struct bq24190_dev_info *bdi)
 	dev_dbg(bdi->dev, "ss_reg: 0x%02x, f_reg: 0x%02x\n", ss_reg, f_reg);
 }
 
+static void bq24190_status_work(struct work_struct *work)
+{
+	struct bq24190_dev_info *bdi =
+		container_of(work, struct bq24190_dev_info, status_work.work);
+
+	if (pm_runtime_resume_and_get(bdi->dev))
+		return;
+	bq24190_check_status(bdi);
+	pm_runtime_put_autosuspend(bdi->dev);
+}
+
 static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 {
 	struct bq24190_dev_info *bdi = data;
@@ -1906,7 +1971,7 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	 * in or taken out: stay up until the change has been looked at and
 	 * those that it is reported to have run.
 	 */
-	pm_wakeup_event(bdi->dev, 1000);
+	pm_wakeup_event(bdi->dev, 2000);
 
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0) {
@@ -2156,12 +2221,23 @@ static int bq24190_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	ret = devm_delayed_work_autocancel(dev, &bdi->status_work,
+					   bq24190_status_work);
+	if (ret)
+		return ret;
+
 	i2c_set_clientdata(client, bdi);
 
 	if (client->irq <= 0) {
 		dev_err(dev, "Can't get irq info\n");
 		return -EINVAL;
 	}
+
+	/* A host, until something is known about the source */
+	bdi->psel = devm_gpiod_get_optional(dev, "psel", GPIOD_OUT_HIGH);
+	if (IS_ERR(bdi->psel))
+		return dev_err_probe(dev, PTR_ERR(bdi->psel),
+				     "Can't get the PSEL GPIO\n");
 
 	bdi->edev = devm_extcon_dev_allocate(dev, bq24190_usb_extcon_cable);
 	if (IS_ERR(bdi->edev))

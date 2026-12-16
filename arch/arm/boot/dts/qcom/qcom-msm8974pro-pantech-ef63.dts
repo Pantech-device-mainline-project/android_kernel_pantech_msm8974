@@ -240,7 +240,7 @@
 		qcom,phy-select = <&tcsr 0xb000 1>;
 
 		dr_mode = "otg";
-		extcon = <&usb_id>;
+		extcon = <&usb_id>, <&charger>;
 		vbus-supply = <&usb_otg_vbus>;
 		maximum-speed = "high-speed";
 	};
@@ -257,7 +257,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		fuel-gauge@36 {
+		fuel_gauge: fuel-gauge@36 {
 			compatible = "maxim,max17058";
 			reg = <0x36>;
 			maxim,double-soc;
@@ -294,6 +294,8 @@
 		monitored-battery = <&battery>;
 		interrupts-extended = <&pm8941_gpios 9 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&charger_int_default>, <&charger_otg_default>;
+		psel-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+		ti,fuel-gauge = <&fuel_gauge>;
 		pinctrl-names = "default";
 
 		/* 5 V to the USB port, for the devices on it */

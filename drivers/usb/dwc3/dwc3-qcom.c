@@ -18,6 +18,8 @@
 #include <linux/phy/phy.h>
 #include <linux/usb/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/extcon.h>
+#include <linux/power_supply.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
 #include <linux/usb/hcd.h>
@@ -40,6 +42,7 @@
 
 #define QSCRATCH_PARAMETER_OVERRIDE_X		0x14
 #define QSCRATCH_CHARGING_DET_CTRL		0x18
+#define QSCRATCH_CHARGING_DET_OUTPUT		0x1c
 #define QSCRATCH_ALT_INTERRUPT_EN		0x20
 #define QSCRATCH_HS_PHY_IRQ_STAT		0x24
 #define QSCRATCH_CGCTL				0x28
@@ -102,6 +105,19 @@ struct dwc3_qcom {
 	/* what the port gives as a host */
 	struct regulator	*vbus;
 	bool			vbus_on;
+
+	/* what is plugged into the port, and what it can give */
+	struct extcon_dev	*vbus_edev;
+	struct notifier_block	vbus_nb;
+	struct power_supply_desc usb_psy_desc;
+	struct power_supply	*usb_psy;
+	struct delayed_work	chg_work;
+	struct delayed_work	chg_check_work;
+	enum power_supply_usb_type usb_type;
+	bool			chg_online;
+	bool			chg_host;
+	bool			chg_waited;
+	int			chg_current;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -600,7 +616,14 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
 	if (qcom->current_role == next_role)
 		return;
 
+	/* VBUS is from here as a host: no charger, until it is off again */
+	if (next_role == USB_ROLE_HOST)
+		qcom->chg_host = true;
 	dwc3_qcom_set_vbus(qcom, next_role == USB_ROLE_HOST);
+	if (next_role != USB_ROLE_HOST)
+		qcom->chg_host = false;
+	if (qcom->usb_psy)
+		mod_delayed_work(system_freezable_wq, &qcom->chg_work, 2 * HZ);
 
 	if (pm_runtime_resume_and_get(qcom->dev)) {
 		dev_dbg(qcom->dev, "Failed to resume device\n");
@@ -714,6 +737,276 @@ static int dwc3_qcom_msm8974_phy_init(struct dwc3_qcom *qcom,
 	return 0;
 }
 
+/*
+ * Charger detection of MSM8974, as the vendor kernel does it: 2 A from a
+ * charger, and after a while from what neither looks like one nor enumerates
+ * the device. 500 mA from a host, more once it has: the charger takes less by
+ * itself when the voltage of the port breaks down.
+ */
+#define CHG_CURRENT_DEFAULT		500000
+#define CHG_CURRENT_HOST		1500000
+#define CHG_CURRENT_MAX			2000000
+
+#define CHG_DET_MASK			0x3f
+#define CHG_DET_DCD			0x02
+#define CHG_DET_PRIMARY			0x30
+#define CHG_DET_SECONDARY		0x34
+#define CHG_DET_OUT_VOUT		BIT(0)
+#define CHG_DET_OUT_DCD			BIT(1)
+
+static void dwc3_qcom_chg_det_set(struct dwc3_qcom *qcom, u32 val)
+{
+	void __iomem *reg = qcom->qscratch_base + QSCRATCH_CHARGING_DET_CTRL;
+
+	writel((readl(reg) & ~CHG_DET_MASK) | val, reg);
+	readl(reg);
+}
+
+static bool dwc3_qcom_chg_det_out(struct dwc3_qcom *qcom, u32 bit)
+{
+	return readl(qcom->qscratch_base + QSCRATCH_CHARGING_DET_OUTPUT) & bit;
+}
+
+static void dwc3_qcom_chg_det_reset(struct dwc3_qcom *qcom)
+{
+	writel(0, qcom->qscratch_base + QSCRATCH_CHARGING_DET_CTRL);
+	writel(0xfff, qcom->qscratch_base + QSCRATCH_HS_PHY_IRQ_STAT);
+	writel(0, qcom->qscratch_base + QSCRATCH_ALT_INTERRUPT_EN);
+	readl(qcom->qscratch_base + QSCRATCH_CHARGING_DET_CTRL);
+	udelay(100);
+}
+
+/* BC 1.2, on data lines without the pull-up of the device */
+static enum power_supply_usb_type dwc3_qcom_chg_detect(struct dwc3_qcom *qcom)
+{
+	enum power_supply_usb_type type = POWER_SUPPLY_USB_TYPE_SDP;
+	int i;
+
+	dwc3_qcom_chg_det_reset(qcom);
+
+	/* until the data pins have contact, 600 ms at the most */
+	dwc3_qcom_chg_det_set(qcom, CHG_DET_DCD);
+	for (i = 0; i < 6; i++) {
+		msleep(100);
+		if (dwc3_qcom_chg_det_out(qcom, CHG_DET_OUT_DCD))
+			break;
+	}
+	dwc3_qcom_chg_det_set(qcom, 0);
+	usleep_range(1000, 1200);
+
+	dwc3_qcom_chg_det_set(qcom, CHG_DET_PRIMARY);
+	msleep(50);
+	if (dwc3_qcom_chg_det_out(qcom, CHG_DET_OUT_VOUT)) {
+		dwc3_qcom_chg_det_set(qcom, 0);
+		msleep(20);
+		dwc3_qcom_chg_det_set(qcom, CHG_DET_SECONDARY);
+		msleep(50);
+		type = dwc3_qcom_chg_det_out(qcom, CHG_DET_OUT_VOUT) ?
+			POWER_SUPPLY_USB_TYPE_DCP : POWER_SUPPLY_USB_TYPE_CDP;
+	}
+
+	dwc3_qcom_chg_det_reset(qcom);
+	dev_info(qcom->dev, "charger detection: %s, data contact %s\n",
+		 type == POWER_SUPPLY_USB_TYPE_DCP ? "DCP" :
+		 type == POWER_SUPPLY_USB_TYPE_CDP ? "CDP" : "SDP",
+		 i < 6 ? "yes" : "no");
+
+	return type;
+}
+
+static void dwc3_qcom_chg_set(struct dwc3_qcom *qcom, bool online,
+			      enum power_supply_usb_type type, int current_max)
+{
+	qcom->chg_online = online;
+	qcom->usb_type = type;
+	qcom->chg_current = current_max;
+	/* Android tells a charger from a host by the type of the supply */
+	qcom->usb_psy_desc.type = type == POWER_SUPPLY_USB_TYPE_DCP ?
+		POWER_SUPPLY_TYPE_USB_DCP :
+		type == POWER_SUPPLY_USB_TYPE_CDP ?
+		POWER_SUPPLY_TYPE_USB_CDP : POWER_SUPPLY_TYPE_USB;
+	power_supply_changed(qcom->usb_psy);
+}
+
+static void dwc3_qcom_chg_work(struct work_struct *work)
+{
+	struct dwc3_qcom *qcom = container_of(work, struct dwc3_qcom,
+					      chg_work.work);
+	struct dwc3 *dwc = &qcom->dwc;
+	enum power_supply_usb_type type = POWER_SUPPLY_USB_TYPE_SDP;
+	bool online;
+
+	online = extcon_get_state(qcom->vbus_edev, EXTCON_USB) > 0 &&
+		 !qcom->chg_host;
+	if (online == qcom->chg_online)
+		return;
+
+	cancel_delayed_work_sync(&qcom->chg_check_work);
+	qcom->chg_waited = false;
+
+	if (!online) {
+		dwc3_qcom_chg_set(qcom, false, POWER_SUPPLY_USB_TYPE_UNKNOWN,
+				  CHG_CURRENT_DEFAULT);
+		return;
+	}
+
+	/* the gadget goes away with the role, which the mutex protects */
+	mutex_lock(&dwc->mutex);
+	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE && dwc->gadget &&
+	    !pm_runtime_resume_and_get(qcom->dev)) {
+		bool connected = dwc->gadget->connected;
+
+		if (connected)
+			usb_gadget_disconnect(dwc->gadget);
+		type = dwc3_qcom_chg_detect(qcom);
+		if (connected)
+			usb_gadget_connect(dwc->gadget);
+		pm_runtime_mark_last_busy(qcom->dev);
+		pm_runtime_put_autosuspend(qcom->dev);
+	}
+	mutex_unlock(&dwc->mutex);
+
+	dwc3_qcom_chg_set(qcom, true, type,
+			  type == POWER_SUPPLY_USB_TYPE_SDP ?
+			  CHG_CURRENT_DEFAULT : CHG_CURRENT_MAX);
+	queue_delayed_work(system_freezable_wq, &qcom->chg_check_work, 3 * HZ);
+}
+
+/*
+ * A host enumerates the device, whatever the detection took it for. What
+ * does not is a charger that does not follow BC 1.2.
+ */
+static void dwc3_qcom_chg_check_work(struct work_struct *work)
+{
+	struct dwc3_qcom *qcom = container_of(work, struct dwc3_qcom,
+					      chg_check_work.work);
+	struct dwc3 *dwc = &qcom->dwc;
+	bool configured;
+
+	mutex_lock(&dwc->mutex);
+	configured = dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+		     dwc->gadget && dwc->gadget->state >= USB_STATE_CONFIGURED;
+	mutex_unlock(&dwc->mutex);
+
+	if (configured) {
+		if (qcom->usb_type != POWER_SUPPLY_USB_TYPE_CDP)
+			dwc3_qcom_chg_set(qcom, true, POWER_SUPPLY_USB_TYPE_SDP,
+					  CHG_CURRENT_HOST);
+		return;
+	}
+
+	if (qcom->usb_type == POWER_SUPPLY_USB_TYPE_SDP) {
+		dwc3_qcom_chg_set(qcom, true, POWER_SUPPLY_USB_TYPE_DCP,
+				  CHG_CURRENT_DEFAULT);
+	} else if (qcom->chg_current != CHG_CURRENT_MAX) {
+		dwc3_qcom_chg_set(qcom, true, POWER_SUPPLY_USB_TYPE_DCP,
+				  CHG_CURRENT_MAX);
+		qcom->chg_waited = true;
+	} else if (!qcom->chg_waited) {
+		return;
+	}
+	/* a host may only have been asleep: look for it from time to time */
+	queue_delayed_work(system_freezable_wq, &qcom->chg_check_work, 30 * HZ);
+}
+
+static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
+				   unsigned long state, void *data)
+{
+	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom, vbus_nb);
+
+	/* not a cable taken out when VBUS only breaks down for a moment */
+	mod_delayed_work(system_freezable_wq, &qcom->chg_work,
+			 state ? 0 : HZ);
+
+	return NOTIFY_OK;
+}
+
+static int dwc3_qcom_usb_psy_get_property(struct power_supply *psy,
+					  enum power_supply_property psp,
+					  union power_supply_propval *val)
+{
+	struct dwc3_qcom *qcom = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = qcom->chg_online;
+		return 0;
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		val->intval = qcom->usb_type;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = qcom->chg_current;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property dwc3_qcom_usb_psy_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+};
+
+static char *dwc3_qcom_usb_psy_supplied_to[] = {
+	"bq24190-charger",
+};
+
+/* The second extcon, if any, is the one that tells VBUS */
+static int dwc3_qcom_chg_init(struct dwc3_qcom *qcom)
+{
+	struct power_supply_config cfg = {
+		.drv_data = qcom,
+		.supplied_to = dwc3_qcom_usb_psy_supplied_to,
+		.num_supplicants = ARRAY_SIZE(dwc3_qcom_usb_psy_supplied_to),
+	};
+	int ret;
+
+	if (!qcom->vbus_edev)
+		return 0;
+
+	qcom->chg_current = CHG_CURRENT_DEFAULT;
+	qcom->usb_psy_desc = (struct power_supply_desc) {
+		.name = "usb",
+		.type = POWER_SUPPLY_TYPE_USB,
+		.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+			     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+			     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+			     BIT(POWER_SUPPLY_USB_TYPE_DCP),
+		.properties = dwc3_qcom_usb_psy_props,
+		.num_properties = ARRAY_SIZE(dwc3_qcom_usb_psy_props),
+		.get_property = dwc3_qcom_usb_psy_get_property,
+	};
+	qcom->usb_psy = power_supply_register(qcom->dev, &qcom->usb_psy_desc,
+					      &cfg);
+	if (IS_ERR(qcom->usb_psy))
+		return PTR_ERR(qcom->usb_psy);
+
+	INIT_DELAYED_WORK(&qcom->chg_work, dwc3_qcom_chg_work);
+	INIT_DELAYED_WORK(&qcom->chg_check_work, dwc3_qcom_chg_check_work);
+	qcom->vbus_nb.notifier_call = dwc3_qcom_vbus_notifier;
+	ret = extcon_register_notifier(qcom->vbus_edev, EXTCON_USB,
+				       &qcom->vbus_nb);
+	if (ret) {
+		power_supply_unregister(qcom->usb_psy);
+		return ret;
+	}
+	queue_delayed_work(system_freezable_wq, &qcom->chg_work, 0);
+
+	return 0;
+}
+
+static void dwc3_qcom_chg_exit(struct dwc3_qcom *qcom)
+{
+	if (!qcom->vbus_edev)
+		return;
+
+	extcon_unregister_notifier(qcom->vbus_edev, EXTCON_USB, &qcom->vbus_nb);
+	cancel_delayed_work_sync(&qcom->chg_work);
+	cancel_delayed_work_sync(&qcom->chg_check_work);
+	power_supply_unregister(qcom->usb_psy);
+}
+
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
@@ -821,6 +1114,15 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		qcom->vbus = NULL;
 	}
 
+	if (of_count_phandle_with_args(dev->of_node, "extcon", NULL) > 1) {
+		qcom->vbus_edev = extcon_get_edev_by_phandle(dev, 1);
+		if (IS_ERR(qcom->vbus_edev)) {
+			ret = dev_err_probe(dev, PTR_ERR(qcom->vbus_edev),
+					    "failed to get the VBUS extcon\n");
+			goto clk_disable;
+		}
+	}
+
 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
 
 	qcom->dwc.dev = dev;
@@ -843,8 +1145,16 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 
 	qcom->is_suspended = false;
 
+	ret = dwc3_qcom_chg_init(qcom);
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to set up the charger detection\n");
+		goto interconnect_exit;
+	}
+
 	return 0;
 
+interconnect_exit:
+	dwc3_qcom_interconnect_exit(qcom);
 remove_core:
 	dwc3_core_remove(&qcom->dwc);
 clk_disable:
@@ -861,6 +1171,7 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	if (pm_runtime_resume_and_get(qcom->dev) < 0)
 		return;
 
+	dwc3_qcom_chg_exit(qcom);
 	dwc3_core_remove(&qcom->dwc);
 	dwc3_qcom_set_vbus(qcom, false);
 	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
