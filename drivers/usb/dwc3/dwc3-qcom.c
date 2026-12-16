@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/phy/phy.h>
 #include <linux/usb/of.h>
+#include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
 #include <linux/usb/hcd.h>
@@ -97,6 +98,10 @@ struct dwc3_qcom {
 	struct icc_path		*icc_path_apps;
 
 	enum usb_role		current_role;
+
+	/* what the port gives as a host */
+	struct regulator	*vbus;
+	bool			vbus_on;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -573,12 +578,29 @@ static int dwc3_qcom_setup_irq(struct dwc3_qcom *qcom, struct platform_device *p
 	return 0;
 }
 
+static void dwc3_qcom_set_vbus(struct dwc3_qcom *qcom, bool on)
+{
+	int ret;
+
+	if (!qcom->vbus || qcom->vbus_on == on)
+		return;
+
+	ret = on ? regulator_enable(qcom->vbus) : regulator_disable(qcom->vbus);
+	if (ret)
+		dev_err(qcom->dev, "failed to turn VBUS %s: %d\n",
+			on ? "on" : "off", ret);
+	else
+		qcom->vbus_on = on;
+}
+
 static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
 {
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
 	if (qcom->current_role == next_role)
 		return;
+
+	dwc3_qcom_set_vbus(qcom, next_role == USB_ROLE_HOST);
 
 	if (pm_runtime_resume_and_get(qcom->dev)) {
 		dev_dbg(qcom->dev, "Failed to resume device\n");
@@ -789,6 +811,16 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 			qcom->current_role = USB_ROLE_DEVICE;
 	}
 
+	qcom->vbus = devm_regulator_get_optional(dev, "vbus");
+	if (IS_ERR(qcom->vbus)) {
+		ret = PTR_ERR(qcom->vbus);
+		if (ret != -ENODEV) {
+			dev_err_probe(dev, ret, "failed to get VBUS\n");
+			goto clk_disable;
+		}
+		qcom->vbus = NULL;
+	}
+
 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
 
 	qcom->dwc.dev = dev;
@@ -830,6 +862,7 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 		return;
 
 	dwc3_core_remove(&qcom->dwc);
+	dwc3_qcom_set_vbus(qcom, false);
 	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
 	dwc3_qcom_interconnect_exit(qcom);
 

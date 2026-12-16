@@ -239,7 +239,9 @@
 		/* The HS PHY is routed to this core, not to the HS one */
 		qcom,phy-select = <&tcsr 0xb000 1>;
 
-		dr_mode = "peripheral";
+		dr_mode = "otg";
+		extcon = <&usb_id>;
+		vbus-supply = <&usb_otg_vbus>;
 		maximum-speed = "high-speed";
 	};
 
@@ -291,8 +293,13 @@
 		reg = <0x6b>;
 		monitored-battery = <&battery>;
 		interrupts-extended = <&pm8941_gpios 9 IRQ_TYPE_EDGE_FALLING>;
-		pinctrl-0 = <&charger_int_default>;
+		pinctrl-0 = <&charger_int_default>, <&charger_otg_default>;
 		pinctrl-names = "default";
+
+		/* 5 V to the USB port, for the devices on it */
+		usb_otg_vbus: usb-otg-vbus {
+			regulator-name = "usb_otg_vbus";
+		};
 	};
 };
 
@@ -893,6 +900,15 @@
 };
 
 &tlmm {
+	/* Lets the charger boost VBUS, which its register then turns on */
+	charger_otg_default: charger-otg-state {
+		pins = "gpio5";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-high;
+	};
+
 	blsp2_uart4_2wire_default: blsp2-uart4-2wire-default-state {
 		tx-pins {
 			pins = "gpio53";
