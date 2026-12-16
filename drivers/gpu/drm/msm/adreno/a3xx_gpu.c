@@ -745,6 +745,38 @@ static struct msm_gpu_state *a3xx_gpu_state_get(struct msm_gpu *gpu)
 	return state;
 }
 
+/*
+ * One OPP at a time, as downstream does to avoid glitches: the RPM, which has
+ * the clock, may never finish a larger step while the GPU is running.
+ */
+static void a3xx_gpu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
+			      bool suspended)
+{
+	const unsigned long target = dev_pm_opp_get_freq(opp);
+	struct device *dev = &gpu->pdev->dev;
+	unsigned long freq;
+
+	/* The resume sets the rate, with the clocks off */
+	if (suspended)
+		return;
+
+	freq = clk_get_rate(gpu->core_clk);
+	while (freq != target) {
+		unsigned long next = freq < target ? freq + 1 : freq - 1;
+		struct dev_pm_opp *step;
+
+		step = freq < target ? dev_pm_opp_find_freq_ceil(dev, &next) :
+				       dev_pm_opp_find_freq_floor(dev, &next);
+		if (IS_ERR(step))
+			return;
+		dev_pm_opp_put(step);
+
+		if (dev_pm_opp_set_rate(dev, next))
+			return;
+		freq = next;
+	}
+}
+
 static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 {
 	u64 busy_cycles;
@@ -948,6 +980,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.show = adreno_show,
 #endif
 		.gpu_busy = a3xx_gpu_busy,
+		.gpu_set_freq = a3xx_gpu_set_freq,
 		.gpu_state_get = a3xx_gpu_state_get,
 		.gpu_state_put = adreno_gpu_state_put,
 		.create_vm = a3xx_create_vm,
