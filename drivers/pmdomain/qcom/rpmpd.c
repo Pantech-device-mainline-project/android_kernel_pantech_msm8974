@@ -54,6 +54,7 @@ struct rpmpd {
 	struct rpmpd *peer;
 	const bool active_only;
 	unsigned int corner;
+	unsigned int min_corner;
 	bool enabled;
 	const int res_type;
 	const int res_id;
@@ -259,6 +260,7 @@ static struct rpmpd gfx_s7a_corner = {
 	.res_type = RPMPD_SMPA,
 	.res_id = 7,
 	.key = KEY_CORNER,
+	.min_corner = 3, /* SVS SOC, as downstream */
 };
 
 static struct rpmpd gfx_s7a_vfc = {
@@ -287,6 +289,7 @@ static struct rpmpd gfx_s4b_corner = {
 	.res_type = RPMPD_SMPB,
 	.res_id = 4,
 	.key = KEY_CORNER,
+	.min_corner = 3, /* SVS SOC, as downstream */
 };
 
 static struct rpmpd gfx_s4b_vfc = {
@@ -1010,7 +1013,8 @@ static int rpmpd_aggregate_corner(struct rpmpd *pd)
 	if (!pd->state_synced)
 		this_active_corner = this_sleep_corner = pd->max_state;
 	else
-		to_active_sleep(pd, pd->corner, &this_active_corner, &this_sleep_corner);
+		to_active_sleep(pd, max(pd->corner, pd->min_corner),
+				&this_active_corner, &this_sleep_corner);
 
 	if (peer && peer->enabled)
 		to_active_sleep(peer, peer->corner, &peer_active_corner,
@@ -1040,7 +1044,7 @@ static int rpmpd_power_on(struct generic_pm_domain *domain)
 
 	pd->enabled = true;
 
-	if (pd->corner)
+	if (pd->corner || pd->min_corner)
 		ret = rpmpd_aggregate_corner(pd);
 
 	return ret;

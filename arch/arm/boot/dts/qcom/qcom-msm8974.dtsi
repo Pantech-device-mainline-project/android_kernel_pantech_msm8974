@@ -2078,6 +2078,9 @@
 			#reset-cells = <1>;
 			#power-domain-cells = <1>;
 			reg = <0xfd8c0000 0x6000>;
+			power-domains = <&rpmpd MSM8974_VDDCX>,
+					<&rpmpd MSM8974_VDDGFX>;
+			power-domain-names = "cx", "gfx";
 			clocks = <&xo_board>,
 				 <&gcc GCC_MMSS_GPLL0_CLK_SRC>,
 				 <&gcc GPLL0_VOTE>,
