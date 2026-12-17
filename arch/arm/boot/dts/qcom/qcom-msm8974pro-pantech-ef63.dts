@@ -293,8 +293,10 @@
 		reg = <0x6b>;
 		monitored-battery = <&battery>;
 		interrupts-extended = <&pm8941_gpios 9 IRQ_TYPE_EDGE_FALLING>;
-		pinctrl-0 = <&charger_int_default>, <&charger_otg_default>;
+		pinctrl-0 = <&charger_int_default>, <&charger_pg_default>,
+			    <&charger_otg_default>;
 		psel-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+		pg-gpios = <&pm8941_gpios 11 GPIO_ACTIVE_LOW>;
 		ti,fuel-gauge = <&fuel_gauge>;
 		pinctrl-names = "default";
 
@@ -450,6 +452,14 @@
 
 	charger_int_default: charger-int-state {
 		pins = "gpio9";
+		function = "normal";
+		input-enable;
+		bias-disable;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	charger_pg_default: charger-pg-state {
+		pins = "gpio11";
 		function = "normal";
 		input-enable;
 		bias-disable;

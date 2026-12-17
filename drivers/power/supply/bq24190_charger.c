@@ -227,6 +227,8 @@ struct bq24190_dev_info {
 	struct device			*dev;
 	struct extcon_dev		*edev;
 	struct gpio_desc		*psel;
+	struct gpio_desc		*pg;
+	int				pg_irq;
 	struct power_supply		*charger;
 	struct power_supply		*battery;
 	struct delayed_work		input_current_limit_work;
@@ -1854,7 +1856,10 @@ static int bq24190_configure_usb_otg(struct bq24190_dev_info *bdi, u8 ss_reg)
 	bool otg_enabled;
 	int ret;
 
-	otg_enabled = !!(ss_reg & BQ24190_REG_SS_VBUS_STAT_MASK);
+	if (bdi->pg)
+		otg_enabled = gpiod_get_value_cansleep(bdi->pg) > 0;
+	else
+		otg_enabled = !!(ss_reg & BQ24190_REG_SS_VBUS_STAT_MASK);
 	ret = extcon_set_state_sync(bdi->edev, EXTCON_USB, otg_enabled);
 	if (ret < 0)
 		dev_err(bdi->dev, "Can't set extcon state to %d: %d\n",
@@ -1981,6 +1986,31 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	bq24190_check_status(bdi);
 	pm_runtime_put_autosuspend(bdi->dev);
 	bdi->irq_event = false;
+
+	return IRQ_HANDLED;
+}
+
+/*
+ * The power good pin changes with the cable. The interrupt of the chip is not
+ * enough for that: when the cable is taken out, the status still has the power
+ * in it, and there is no other interrupt when that changes.
+ */
+static irqreturn_t bq24190_pg_irq_handler_thread(int irq, void *data)
+{
+	struct bq24190_dev_info *bdi = data;
+	int error;
+
+	pm_wakeup_event(bdi->dev, 2000);
+
+	error = pm_runtime_resume_and_get(bdi->dev);
+	if (error < 0) {
+		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
+		return IRQ_NONE;
+	}
+	bq24190_check_status(bdi);
+	bq24190_configure_usb_otg(bdi, bdi->ss_reg);
+	power_supply_changed(bdi->charger);
+	pm_runtime_put_autosuspend(bdi->dev);
 
 	return IRQ_HANDLED;
 }
@@ -2239,6 +2269,17 @@ static int bq24190_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(bdi->psel),
 				     "Can't get the PSEL GPIO\n");
 
+	bdi->pg = devm_gpiod_get_optional(dev, "pg", GPIOD_IN);
+	if (IS_ERR(bdi->pg))
+		return dev_err_probe(dev, PTR_ERR(bdi->pg),
+				     "Can't get the PG GPIO\n");
+	if (bdi->pg) {
+		bdi->pg_irq = gpiod_to_irq(bdi->pg);
+		if (bdi->pg_irq < 0)
+			return dev_err_probe(dev, bdi->pg_irq,
+					     "Can't get the PG interrupt\n");
+	}
+
 	bdi->edev = devm_extcon_dev_allocate(dev, bq24190_usb_extcon_cable);
 	if (IS_ERR(bdi->edev))
 		return PTR_ERR(bdi->edev);
@@ -2310,6 +2351,17 @@ static int bq24190_probe(struct i2c_client *client)
 			"bq24190-charger", bdi);
 	if (ret < 0)
 		goto out_charger;
+
+	if (bdi->pg) {
+		ret = devm_request_threaded_irq(dev, bdi->pg_irq, NULL,
+				bq24190_pg_irq_handler_thread,
+				IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
+				IRQF_ONESHOT, "bq24190-pg", bdi);
+		if (ret < 0)
+			goto out_charger;
+		/* what changed since the state was read */
+		bq24190_configure_usb_otg(bdi, bdi->ss_reg);
+	}
 
 	ret = bq24190_register_vbus_regulator(bdi);
 	if (ret < 0)
@@ -2395,11 +2447,24 @@ static __maybe_unused int bq24190_runtime_resume(struct device *dev)
 	return 0;
 }
 
+static __maybe_unused int bq24190_pm_suspend(struct device *dev)
+{
+	struct bq24190_dev_info *bdi = dev_get_drvdata(dev);
+
+	if (bdi->pg && device_may_wakeup(dev))
+		enable_irq_wake(bdi->pg_irq);
+
+	return 0;
+}
+
 static __maybe_unused int bq24190_pm_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
 	int error;
+
+	if (bdi->pg && device_may_wakeup(dev))
+		disable_irq_wake(bdi->pg_irq);
 
 	bdi->f_reg = 0;
 	bdi->ss_reg = BQ24190_REG_SS_VBUS_STAT_MASK; /* impossible state */
@@ -2434,7 +2499,7 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 static const struct dev_pm_ops bq24190_pm_ops = {
 	SET_RUNTIME_PM_OPS(bq24190_runtime_suspend, bq24190_runtime_resume,
 			   NULL)
-	SET_SYSTEM_SLEEP_PM_OPS(NULL, bq24190_pm_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(bq24190_pm_suspend, bq24190_pm_resume)
 };
 
 static const struct i2c_device_id bq24190_i2c_ids[] = {
