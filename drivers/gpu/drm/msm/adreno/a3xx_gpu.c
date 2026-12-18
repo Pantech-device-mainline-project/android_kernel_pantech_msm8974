@@ -355,6 +355,7 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
 	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
+	a3xx_gpu->faulted = false;
 
 	if (adreno_is_a305(adreno_gpu)) {
 		/* Set up 16 deep read/write request queues: */
@@ -723,11 +724,55 @@ static const unsigned int a3xx_registers[] = {
 	~0   /* sentinel */
 };
 
+/* The same up to the last of CP, the blocks that are read whatever the state */
+static const unsigned int a3xx_registers_fault[] = {
+	0x0000, 0x0002, 0x0010, 0x0012, 0x0018, 0x0018, 0x0020, 0x0027,
+	0x0029, 0x002b, 0x002e, 0x0033, 0x0040, 0x0042, 0x0050, 0x005c,
+	0x0060, 0x006c, 0x0080, 0x0082, 0x0084, 0x0088, 0x0090, 0x00e5,
+	0x00ea, 0x00ed, 0x0100, 0x0100, 0x0110, 0x0123, 0x01c0, 0x01c1,
+	0x01c3, 0x01c5, 0x01c7, 0x01c7, 0x01d5, 0x01d9, 0x01dc, 0x01dd,
+	0x01ea, 0x01ea, 0x01ee, 0x01f1, 0x01f5, 0x01f5, 0x01fc, 0x01ff,
+	0x0440, 0x0440, 0x0443, 0x0443, 0x0445, 0x0445, 0x044d, 0x044f,
+	0x0452, 0x0452, 0x0454, 0x046f, 0x047c, 0x047c, 0x047f, 0x047f,
+	0x0578, 0x057f, 0x0600, 0x0602, 0x0605, 0x0607, 0x060a, 0x060e,
+	0x0612, 0x0614,
+	~0   /* sentinel */
+};
+
+/*
+ * The GPU that had an IOMMU fault runs on the garbage it read, and when it
+ * hangs on that, the read of a register of HLSQ, SP or TP resets the SoC at
+ * once: the dump of a hang ended at the first one of those blocks each time.
+ * RBBM and CP are what is read of it then.
+ */
+static void a3xx_select_registers(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(adreno_gpu);
+
+	adreno_gpu->registers = a3xx_gpu->faulted ? a3xx_registers_fault :
+						     a3xx_registers;
+}
+
+static int a3xx_fault_handler(void *arg, unsigned long iova, int flags,
+			      void *data)
+{
+	struct msm_gpu *gpu = arg;
+	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+
+	a3xx_gpu->faulted = true;
+
+	pr_warn_ratelimited("*** fault: iova=%16lx, flags=%d\n", iova, flags);
+
+	return 0;
+}
+
 /* would be nice to not have to duplicate the _show() stuff with printk(): */
 static void a3xx_dump(struct msm_gpu *gpu)
 {
 	printk("status:   %08x\n",
 			gpu_read(gpu, REG_A3XX_RBBM_STATUS));
+	a3xx_select_registers(gpu);
 	adreno_dump(gpu);
 }
 
@@ -738,6 +783,7 @@ static struct msm_gpu_state *a3xx_gpu_state_get(struct msm_gpu *gpu)
 	if (!state)
 		return ERR_PTR(-ENOMEM);
 
+	a3xx_select_registers(gpu);
 	adreno_gpu_state_get(gpu, state);
 
 	state->rbbm_status = gpu_read(gpu, REG_A3XX_RBBM_STATUS);
@@ -928,6 +974,9 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 		if (ret)
 			goto fail;
 	}
+
+	msm_mmu_set_fault_handler(to_msm_vm(gpu->vm)->mmu, gpu,
+				  a3xx_fault_handler);
 
 	icc_path = devm_of_icc_get(&pdev->dev, "gfx-mem");
 	if (IS_ERR(icc_path)) {
