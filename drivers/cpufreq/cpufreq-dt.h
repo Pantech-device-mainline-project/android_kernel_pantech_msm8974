@@ -13,6 +13,11 @@ struct cpufreq_policy;
 
 struct cpufreq_dt_platform_data {
 	bool have_governor_per_policy;
+	/*
+	 * The clock of a CPU can only be changed from that CPU: its registers
+	 * are not there while the CPU is power collapsed.
+	 */
+	bool dvfs_on_own_cpu;
 
 	unsigned int	(*get_intermediate)(struct cpufreq_policy *policy,
 					    unsigned int index);
