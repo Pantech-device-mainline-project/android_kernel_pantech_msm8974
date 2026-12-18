@@ -243,6 +243,12 @@ static void qcom_iommu_tlb_inv_range_nosync(unsigned long iova, size_t size,
 	unsigned i, reg;
 
 	reg = leaf ? ARM_SMMU_CB_S1_TLBIVAL : ARM_SMMU_CB_S1_TLBIVA;
+	/*
+	 * The MSM8974 instances have the TLB operations of SMMUv1 only, which
+	 * has no TLBIVAL: the vendor driver invalidates with TLBIVA.
+	 */
+	if (qcom_domain->iommu && qcom_domain->iommu->cfg)
+		reg = ARM_SMMU_CB_S1_TLBIVA;
 
 	for (i = 0; i < fwspec->num_ids; i++) {
 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
