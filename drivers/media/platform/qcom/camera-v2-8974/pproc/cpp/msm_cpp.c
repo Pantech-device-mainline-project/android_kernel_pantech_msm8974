@@ -150,6 +150,8 @@ static struct msm_cam_clk_info cpp_clk_info[] = {
 static int msm_cpp_notify_frame_done(struct cpp_device *cpp_dev);
 static void cpp_load_fw(struct cpp_device *cpp_dev, char *fw_name_bin);
 static void cpp_timer_callback(struct timer_list *t);
+static int msm_cpp_buffer_ops(struct cpp_device *cpp_dev,
+	uint32_t buff_mgr_ops, struct msm_buf_mngr_info *buff_mgr_info);
 
 uint8_t induce_error;
 static int msm_cpp_enable_debugfs(struct cpp_device *cpp_dev);
@@ -885,6 +887,71 @@ static int cpp_open_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	return 0;
 }
 
+static void msm_cpp_put_frame_bufs(struct cpp_device *cpp_dev,
+	struct msm_cpp_frame_info_t *frame)
+{
+	struct msm_buf_mngr_info info;
+
+	memset(&info, 0, sizeof(info));
+	info.session_id = (frame->identity >> 16) & 0xFFFF;
+	info.stream_id = frame->identity & 0xFFFF;
+	info.index = frame->output_buffer_info[0].index;
+	msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_PUT_BUF, &info);
+	if (frame->duplicate_output) {
+		memset(&info, 0, sizeof(info));
+		info.session_id = (frame->duplicate_identity >> 16) & 0xFFFF;
+		info.stream_id = frame->duplicate_identity & 0xFFFF;
+		info.index = frame->output_buffer_info[1].index;
+		msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_PUT_BUF, &info);
+	}
+}
+
+/*
+ * The last close stops the hardware with frames still in it or not yet
+ * reported: stop the timeouts, which reload the firmware through the
+ * registers about to be unmapped, give the output buffers back and free the
+ * frames. Left over, the processing queue stays full and the CPP drops
+ * every frame of the next session.
+ */
+static void msm_cpp_clear_queues(struct cpp_device *cpp_dev)
+{
+	struct msm_queue_cmd *qcmd;
+	struct msm_cpp_frame_info_t *frame;
+	int i, round;
+
+	/* a timeout work sends the frame again with a new timer */
+	for (round = 0; round < 3; round++) {
+		for (i = 0; i < ARRAY_SIZE(cpp_timers); i++) {
+			if (cpp_timers[i].cpp_timer.function)
+				del_timer_sync(&cpp_timers[i].cpp_timer);
+		}
+		flush_workqueue(cpp_dev->timer_wq);
+	}
+	for (i = 0; i < ARRAY_SIZE(cpp_timers); i++) {
+		cpp_timers[i].used = 0;
+		cpp_timers[i].data.processed_frame = NULL;
+	}
+	set_timer_idx = 0;
+	del_timer_idx = 0;
+
+	while ((qcmd = msm_dequeue(&cpp_dev->processing_q, list_frame))) {
+		frame = qcmd->command;
+		msm_cpp_put_frame_bufs(cpp_dev, frame);
+		kfree(frame->cpp_cmd_msg);
+		kfree(frame);
+		kfree(qcmd);
+	}
+	cpp_dev->processing_q.len = 0;
+
+	while ((qcmd = msm_dequeue(&cpp_dev->eventData_q, list_eventdata))) {
+		frame = qcmd->command;
+		kfree(frame->cpp_cmd_msg);
+		kfree(frame);
+		kfree(qcmd);
+	}
+	cpp_dev->eventData_q.len = 0;
+}
+
 static int cpp_close_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	uint32_t i;
@@ -942,6 +1009,7 @@ static int cpp_close_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 			msm_camera_io_r(cpp_dev->cpp_hw_base + 0x88));
 		pr_err("%s: DEBUG_R1: 0x%x\n", __func__,
 			msm_camera_io_r(cpp_dev->cpp_hw_base + 0x8C));
+		msm_cpp_clear_queues(cpp_dev);
 		msm_camera_io_w(0x0, cpp_dev->base + MSM_CPP_MICRO_CLKEN_CTL);
 		cpp_deinit_mem(cpp_dev);
 		cpp_release_hardware(cpp_dev);
@@ -1212,7 +1280,8 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 	uint32_t *cpp_frame_msg;
 	unsigned long in_phyaddr, out_phyaddr0, out_phyaddr1;
 	uint16_t num_stripes = 0;
-	struct msm_buf_mngr_info buff_mgr_info;
+	struct msm_buf_mngr_info buff_mgr_info, dup_buff_mgr_info;
+	bool got_dup = false;
 	int32_t __user *u_status = NULL;
 	int32_t status = 0;
 	int in_fd;
@@ -1227,6 +1296,7 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 	if (ioctl_ptr->len != sizeof(struct msm_cpp_frame_info_t)){
 		pr_err("%s:%d: Invalid user argument %d\n",
 			__func__, __LINE__, ioctl_ptr->len);
+		kfree(new_frame);
 		return -EINVAL;
 	}
 
@@ -1267,17 +1337,20 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 		(new_frame->msg_len < MSM_CPP_MIN_FRAME_LENGTH)) {
 		pr_err("%s %d Length is not correct or frame message is missing\n",
 			__func__, __LINE__);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto ERROR2;
 	}
 	if (cpp_frame_msg[new_frame->msg_len - 1] != MSM_CPP_MSG_ID_TRAILER) {
 		pr_err("%s %d Invalid frame message\n", __func__, __LINE__);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto ERROR2;
 	}
 	if (stripe_base == UINT_MAX || new_frame->num_strips >
 		(UINT_MAX - 1 - stripe_base) / 27) {
 		pr_err("Invalid frame message,num_strips %d is large\n",
 			new_frame->num_strips);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto ERROR2;
 	}
 	in_phyaddr = msm_cpp_fetch_buffer_info(cpp_dev,
 		&new_frame->input_buffer_info,
@@ -1318,19 +1391,23 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 			new_frame->duplicate_identity);
 		memset(&new_frame->output_buffer_info[1], 0,
 			sizeof(struct msm_cpp_buffer_info_t));
-		memset(&buff_mgr_info, 0, sizeof(struct msm_buf_mngr_info));
-		buff_mgr_info.session_id =
+		memset(&dup_buff_mgr_info, 0, sizeof(struct msm_buf_mngr_info));
+		dup_buff_mgr_info.session_id =
 			((new_frame->duplicate_identity >> 16) & 0xFFFF);
-		buff_mgr_info.stream_id =
+		dup_buff_mgr_info.stream_id =
 			(new_frame->duplicate_identity & 0xFFFF);
 		rc = msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_GET_BUF,
-			&buff_mgr_info);
+			&dup_buff_mgr_info);
 		if (rc < 0) {
+			/* give the output buffer back, or it is lost to the
+			 * stream for good
+			 */
 			rc = -EAGAIN;
 			pr_debug("error getting buffer rc:%d\n", rc);
-			goto ERROR2;
+			goto ERROR3;
 		}
-		new_frame->output_buffer_info[1].index = buff_mgr_info.index;
+		got_dup = true;
+		new_frame->output_buffer_info[1].index = dup_buff_mgr_info.index;
 		out_phyaddr1 = msm_cpp_fetch_buffer_info(cpp_dev,
 			&new_frame->output_buffer_info[1],
 			((new_frame->duplicate_identity >> 16) & 0xFFFF),
@@ -1403,14 +1480,17 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 	rc = (copy_to_user(u_status, &status,
 		sizeof(int32_t)) ? -EFAULT : 0);
 	if (rc) {
+		/* the frame is queued to the hardware now, which frees it */
 		ERR_COPY_FROM_USER();
-		rc = -EINVAL;
-		goto ERROR4;
+		return -EINVAL;
 	}
 	return rc;
 ERROR4:
 	kfree(frame_qcmd);
 ERROR3:
+	if (got_dup)
+		msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_PUT_BUF,
+			&dup_buff_mgr_info);
 	msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_PUT_BUF,
 		&buff_mgr_info);
 ERROR2:
@@ -1590,8 +1670,10 @@ long msm_cpp_subdev_ioctl(struct v4l2_subdev *sd,
 		uint32_t identity;
 		struct msm_cpp_buff_queue_info_t *buff_queue_info;
 
-		if (ioctl_ptr->len != sizeof(uint32_t))
+		if (ioctl_ptr->len != sizeof(uint32_t)) {
+			mutex_unlock(&cpp_dev->mutex);
 			return -EINVAL;
+		}
 
 		if (copy_from_user(&identity,
 			(void __user *)ioctl_ptr->ioctl_ptr,
@@ -1621,14 +1703,17 @@ long msm_cpp_subdev_ioctl(struct v4l2_subdev *sd,
 		struct msm_queue_cmd *event_qcmd;
 		struct msm_cpp_frame_info_t *process_frame;
 		event_qcmd = msm_dequeue(queue, list_eventdata);
+		if (!event_qcmd) {
+			pr_err("no frame done event to report\n");
+			mutex_unlock(&cpp_dev->mutex);
+			return -EINVAL;
+		}
 		process_frame = event_qcmd->command;
 		CPP_DBG("fid %d\n", process_frame->frame_id);
 		if (copy_to_user((void __user *)ioctl_ptr->ioctl_ptr,
 				process_frame,
-				sizeof(struct msm_cpp_frame_info_t))) {
-					mutex_unlock(&cpp_dev->mutex);
-					return -EINVAL;
-		}
+				sizeof(struct msm_cpp_frame_info_t)))
+			rc = -EINVAL;
 
 		kfree(process_frame->cpp_cmd_msg);
 		kfree(process_frame);
