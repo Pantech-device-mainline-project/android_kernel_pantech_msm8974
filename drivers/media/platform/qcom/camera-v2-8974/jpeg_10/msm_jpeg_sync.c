@@ -657,10 +657,13 @@ int __msm_jpeg_release(struct msm_jpeg_device *pgmn_dev)
 
 	msm_jpeg_core_release(pgmn_dev, pgmn_dev->domain_num);
 	msm_jpeg_q_cleanup(&pgmn_dev->evt_q);
-	msm_jpeg_q_cleanup(&pgmn_dev->output_rtn_q);
+	/* the done buffers stay mapped until the user gets them */
+	msm_jpeg_outbuf_q_cleanup(pgmn_dev, &pgmn_dev->output_rtn_q,
+		pgmn_dev->domain_num);
 	msm_jpeg_outbuf_q_cleanup(pgmn_dev, &pgmn_dev->output_buf_q,
 		pgmn_dev->domain_num);
-	msm_jpeg_q_cleanup(&pgmn_dev->input_rtn_q);
+	msm_jpeg_outbuf_q_cleanup(pgmn_dev, &pgmn_dev->input_rtn_q,
+		pgmn_dev->domain_num);
 	msm_jpeg_outbuf_q_cleanup(pgmn_dev, &pgmn_dev->input_buf_q,
 		pgmn_dev->domain_num);
 
