@@ -60,12 +60,16 @@ uint32_t msm_jpeg_platform_v2p(struct msm_jpeg_device *pgmn_dev, int fd,
 	/* validate user input */
 	if (len > size) {
 		JPEG_PR_ERR("%s: invalid offset + len\n", __func__);
-		goto error1;
+		goto error2;
 	}
 
 	return paddr;
+error2:
+	ion_unmap_iommu(pgmn_dev->jpeg_client, *ionhandle, domain_num, 0);
 error1:
 	ion_free(pgmn_dev->jpeg_client, *ionhandle);
+	/* the buffer is not mapped: nothing for p2v to free */
+	*ionhandle = NULL;
 	return 0;
 }
 
