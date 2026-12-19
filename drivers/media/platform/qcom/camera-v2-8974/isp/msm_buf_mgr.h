@@ -63,7 +63,8 @@ struct msm_isp_buffer {
 	int buf_idx;
 	uint32_t bufq_handle;
 	uint32_t frame_id;
-	struct timeval *tv;
+	/* the time of a diverted frame, kept until the frame is enqueued back */
+	struct timeval tv;
 
 	/*Native buffer*/
 	struct list_head list;

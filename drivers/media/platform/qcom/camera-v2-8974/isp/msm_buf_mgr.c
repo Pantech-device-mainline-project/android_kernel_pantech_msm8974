@@ -49,7 +49,7 @@ static struct msm_isp_bufq *msm_isp_get_bufq(
 {
 	struct msm_isp_bufq *bufq = NULL;
 	uint32_t bufq_index = bufq_handle & 0xFF;
-	if (bufq_index > buf_mgr->num_buf_q)
+	if (bufq_index >= buf_mgr->num_buf_q)
 		return bufq;
 
 	bufq = &buf_mgr->bufq[bufq_index];
@@ -604,7 +604,7 @@ static int msm_isp_buf_divert(struct msm_isp_buf_mgr *buf_mgr,
 
 	if (buf_info->state == MSM_ISP_BUFFER_STATE_DEQUEUED) {
 		buf_info->state = MSM_ISP_BUFFER_STATE_DIVERTED;
-		buf_info->tv = tv;
+		buf_info->tv = *tv;
 		buf_info->frame_id = frame_id;
 	}
 	spin_unlock_irqrestore(&bufq->bufq_lock, flags);
@@ -631,7 +631,7 @@ static int msm_isp_buf_enqueue(struct msm_isp_buf_mgr *buf_mgr,
 			msm_isp_put_buf(buf_mgr, info->handle, info->buf_idx);
 		else
 			msm_isp_buf_done(buf_mgr, info->handle, info->buf_idx,
-				buf_info->tv, buf_info->frame_id);
+				&buf_info->tv, buf_info->frame_id);
 	} else {
 		bufq = msm_isp_get_bufq(buf_mgr, info->handle);
 		if (MSM_ISP_BUFFER_SRC_HAL != BUF_SRC(bufq->stream_id)) {
