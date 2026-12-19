@@ -111,7 +111,8 @@ void msm_isp_process_stats_irq(struct vfe_device *vfe_dev,
 			rc = vfe_dev->buf_mgr->ops->buf_divert(vfe_dev->buf_mgr,
 				done_buf->bufq_handle, done_buf->buf_idx,
 				&ts->buf_time, vfe_dev->axi_data.
-				src_info[VFE_PIX_0].frame_id);
+				src_info[VFE_PIX_0].frame_id,
+				vfe_dev->pdev->id);
 			if (rc != 0)
 				continue;
 

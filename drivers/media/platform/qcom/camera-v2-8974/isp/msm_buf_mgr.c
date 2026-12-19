@@ -301,6 +301,119 @@ static int msm_isp_buf_unprepare(struct msm_isp_buf_mgr *buf_mgr,
 	return 0;
 }
 
+/*
+ * Take a buffer of a shared queue that only the calling VFE writes, and passes
+ * on alone when done, as msm_isp_buf_share_resync does. Its other half keeps
+ * what was in the buffer before.
+ */
+static int msm_isp_get_lone_buf(struct msm_isp_buf_mgr *buf_mgr,
+	struct msm_isp_bufq *bufq, struct msm_isp_buffer **buf_info)
+{
+	struct msm_isp_buffer *buf = NULL, *temp_buf_info;
+	struct vb2_buffer *vb2_buf;
+	unsigned long flags;
+
+	spin_lock_irqsave(&bufq->bufq_lock, flags);
+	switch (BUF_SRC(bufq->stream_id)) {
+	case MSM_ISP_BUFFER_SRC_NATIVE:
+		list_for_each_entry(temp_buf_info, &bufq->head, list) {
+			if (temp_buf_info->state ==
+					MSM_ISP_BUFFER_STATE_QUEUED) {
+				list_del_init(&temp_buf_info->list);
+				buf = temp_buf_info;
+				break;
+			}
+		}
+		break;
+	case MSM_ISP_BUFFER_SRC_HAL:
+		vb2_buf = buf_mgr->vb2_ops->get_buf(
+			bufq->session_id, bufq->stream_id);
+		if (!vb2_buf)
+			break;
+		if (vb2_buf->index >= bufq->num_bufs) {
+			pr_err("%s: Incorrect buf index %d\n",
+				__func__, vb2_buf->index);
+			break;
+		}
+		buf = &bufq->bufs[vb2_buf->index];
+		buf->vb2_buf = vb2_buf;
+		break;
+	default:
+		break;
+	}
+
+	if (!buf) {
+		spin_unlock_irqrestore(&bufq->bufq_lock, flags);
+		return -ENOMEM;
+	}
+
+	buf->state = MSM_ISP_BUFFER_STATE_DEQUEUED;
+	list_del_init(&buf->share_list);
+	memset(buf->buf_used, 1, sizeof(buf->buf_used));
+	buf->buf_get_count = bufq->buf_client_count;
+	buf->buf_put_count = ISP_SHARE_BUF_CLIENT - 1;
+	buf->buf_reuse_flag = 0;
+	buf->half_done_time = 0;
+	spin_unlock_irqrestore(&bufq->bufq_lock, flags);
+
+	*buf_info = buf;
+	return 0;
+}
+
+/*
+ * Each VFE takes the buffers of a stream split over both in turn, the first
+ * one to need a buffer from the queue and the other from the shared list, so
+ * the two write the same buffer in the same frame only as long as they take
+ * as many. Once one of them takes a buffer more or less, at the start of a
+ * stream, for a frame with no buffer free or one that only it drops, it writes
+ * every buffer a frame or more before the other from then on, and the halves
+ * of every picture come from different frames.
+ *
+ * The halves of one frame are done within a millisecond. When they are done
+ * further apart, have the VFE that was done first write a buffer of its own
+ * once, which puts it a frame later on the shared buffers. Then wait for the
+ * buffers that were set up already to go through before looking again.
+ * Called with the lock of the queue held, before counting the put.
+ */
+#define ISP_SHARE_BUF_SKEW_US	5000
+#define ISP_SHARE_BUF_SETTLE	6
+
+static void msm_isp_check_share_skew(struct msm_isp_bufq *bufq,
+	struct msm_isp_buffer *buf_info, uint32_t id)
+{
+	ktime_t now;
+
+	if (bufq->buf_type != ISP_SHARE_BUF || id >= ISP_SHARE_BUF_CLIENT)
+		return;
+
+	now = ktime_get();
+	if (buf_info->buf_put_count == 0) {
+		buf_info->half_done_time = now;
+		buf_info->half_done_id = id;
+		return;
+	}
+
+	/* passed on by one VFE alone, or put by the same one */
+	if (buf_info->buf_put_count != ISP_SHARE_BUF_CLIENT - 1 ||
+		!buf_info->half_done_time || buf_info->half_done_id == id)
+		return;
+
+	if (bufq->skew_settle) {
+		bufq->skew_settle--;
+		return;
+	}
+
+	if (ktime_us_delta(now, buf_info->half_done_time) <
+		ISP_SHARE_BUF_SKEW_US)
+		return;
+
+	bufq->hold_back[buf_info->half_done_id]++;
+	bufq->skew_settle = ISP_SHARE_BUF_SETTLE;
+	pr_debug("%s: stream %x: VFE%d a frame ahead, %lld us\n", __func__,
+		bufq->stream_id, buf_info->half_done_id,
+		ktime_us_delta(now, buf_info->half_done_time));
+}
+
 static int msm_isp_get_buf(struct msm_isp_buf_mgr *buf_mgr, uint32_t id,
 	uint32_t bufq_handle, struct msm_isp_buffer **buf_info)
 {
@@ -317,6 +430,17 @@ static int msm_isp_get_buf(struct msm_isp_buf_mgr *buf_mgr, uint32_t id,
 
 	*buf_info = NULL;
 	spin_lock_irqsave(&bufq->bufq_lock, flags);
+	if (bufq->buf_type == ISP_SHARE_BUF && id < ISP_SHARE_BUF_CLIENT &&
+		bufq->hold_back[id]) {
+		bufq->hold_back[id]--;
+		spin_unlock_irqrestore(&bufq->bufq_lock, flags);
+		rc = msm_isp_get_lone_buf(buf_mgr, bufq, buf_info);
+		if (!rc)
+			return 0;
+		/* Nothing free: hold it back with a later buffer */
+		spin_lock_irqsave(&bufq->bufq_lock, flags);
+		bufq->hold_back[id]++;
+	}
 	if (bufq->buf_type == ISP_SHARE_BUF) {
 		list_for_each_entry(temp_buf_info,
 			&bufq->share_head, share_list) {
@@ -398,6 +522,7 @@ static int msm_isp_get_buf(struct msm_isp_buf_mgr *buf_mgr, uint32_t id,
 			(*buf_info)->buf_get_count = 1;
 			(*buf_info)->buf_put_count = 0;
 			(*buf_info)->buf_reuse_flag = 0;
+			(*buf_info)->half_done_time = 0;
 			/* A buffer put back before the other VFE took it */
 			list_del_init(&(*buf_info)->share_list);
 			list_add_tail(&(*buf_info)->share_list,
@@ -480,7 +605,7 @@ static int msm_isp_put_buf(struct msm_isp_buf_mgr *buf_mgr,
 
 static int msm_isp_buf_done(struct msm_isp_buf_mgr *buf_mgr,
 	uint32_t bufq_handle, uint32_t buf_index,
-	struct timeval *tv, uint32_t frame_id)
+	struct timeval *tv, uint32_t frame_id, uint32_t id)
 {
 	int rc = -1;
 	unsigned long flags;
@@ -508,6 +633,7 @@ static int msm_isp_buf_done(struct msm_isp_buf_mgr *buf_mgr,
 		state == MSM_ISP_BUFFER_STATE_DIVERTED) {
 		spin_lock_irqsave(&bufq->bufq_lock, flags);
 		if (bufq->buf_type == ISP_SHARE_BUF) {
+			msm_isp_check_share_skew(bufq, buf_info, id);
 			buf_info->buf_put_count++;
 			if (buf_info->buf_put_count != ISP_SHARE_BUF_CLIENT) {
 				rc = buf_info->buf_put_count;
@@ -573,7 +699,7 @@ static int msm_isp_flush_buf(struct msm_isp_buf_mgr *buf_mgr,
 
 static int msm_isp_buf_divert(struct msm_isp_buf_mgr *buf_mgr,
 	uint32_t bufq_handle, uint32_t buf_index,
-	struct timeval *tv, uint32_t frame_id)
+	struct timeval *tv, uint32_t frame_id, uint32_t id)
 {
 	int rc = -1;
 	unsigned long flags;
@@ -594,6 +720,7 @@ static int msm_isp_buf_divert(struct msm_isp_buf_mgr *buf_mgr,
 
 	spin_lock_irqsave(&bufq->bufq_lock, flags);
 	if (bufq->buf_type == ISP_SHARE_BUF) {
+		msm_isp_check_share_skew(bufq, buf_info, id);
 		buf_info->buf_put_count++;
 		if (buf_info->buf_put_count != ISP_SHARE_BUF_CLIENT) {
 			rc = buf_info->buf_put_count;
@@ -631,7 +758,8 @@ static int msm_isp_buf_enqueue(struct msm_isp_buf_mgr *buf_mgr,
 			msm_isp_put_buf(buf_mgr, info->handle, info->buf_idx);
 		else
 			msm_isp_buf_done(buf_mgr, info->handle, info->buf_idx,
-				&buf_info->tv, buf_info->frame_id);
+				&buf_info->tv, buf_info->frame_id,
+				ISP_SHARE_BUF_NO_CLIENT);
 	} else {
 		bufq = msm_isp_get_bufq(buf_mgr, info->handle);
 		if (MSM_ISP_BUFFER_SRC_HAL != BUF_SRC(bufq->stream_id)) {
@@ -776,6 +904,8 @@ static int msm_isp_request_bufq(struct msm_isp_buf_mgr *buf_mgr,
 		bufq->buf_client_count = ISP_SHARE_BUF_CLIENT;
 	INIT_LIST_HEAD(&bufq->head);
 	INIT_LIST_HEAD(&bufq->share_head);
+	memset(bufq->hold_back, 0, sizeof(bufq->hold_back));
+	bufq->skew_settle = 0;
 	for (i = 0; i < buf_request->num_buf; i++) {
 		bufq->bufs[i].state = MSM_ISP_BUFFER_STATE_INITIALIZED;
 		bufq->bufs[i].bufq_handle = bufq->bufq_handle;

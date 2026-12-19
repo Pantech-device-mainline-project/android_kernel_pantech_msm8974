@@ -1019,7 +1019,7 @@ static void msm_isp_process_done_buf(struct vfe_device *vfe_dev,
 				buf_src != MSM_ISP_BUFFER_SRC_SCRATCH) {
 			rc = vfe_dev->buf_mgr->ops->buf_divert(vfe_dev->buf_mgr,
 				buf->bufq_handle, buf->buf_idx,
-				&ts->buf_time, frame_id);
+				&ts->buf_time, frame_id, vfe_dev->pdev->id);
 			/* Buf divert return value represent whether the buf
 			 * can be diverted. A positive return value means
 			 * other ISP hardware is still processing the frame.
@@ -1041,7 +1041,7 @@ static void msm_isp_process_done_buf(struct vfe_device *vfe_dev,
 		} else {
 			vfe_dev->buf_mgr->ops->buf_done(vfe_dev->buf_mgr,
 				buf->bufq_handle, buf->buf_idx,
-				&ts->buf_time, frame_id);
+				&ts->buf_time, frame_id, vfe_dev->pdev->id);
 		}
 	}
 }
