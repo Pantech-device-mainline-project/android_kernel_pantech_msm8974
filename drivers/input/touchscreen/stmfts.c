@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 /* I2C commands */
 #define STMFTS_READ_INFO			0x80
@@ -77,6 +78,9 @@
 #define STMFTS_MAX_FINGERS	10
 #define STMFTS_DEV_NAME		"stmfts"
 
+/* how long the older firmware may stay quiet before it is asked for events */
+#define STMFTS_LEGACY_WATCHDOG_MS	2000
+
 static const struct regulator_bulk_data stmfts_supplies[] = {
 	{ .supply = "vdd" },
 	{ .supply = "avdd" },
@@ -114,6 +118,14 @@ struct stmfts_data {
 	bool led_status;
 	bool hover_enabled;
 	bool running;
+
+	/*
+	 * The older firmware resets itself when its supply sags, on a weak
+	 * battery, and comes back with its interrupt off and sensing off
+	 */
+	struct work_struct recover_work;
+	struct delayed_work watchdog_work;
+	unsigned long last_irq;
 };
 
 static int stmfts_brightness_set(struct led_classdev *led_cdev,
@@ -263,6 +275,13 @@ static void stmfts_parse_events(struct stmfts_data *sdata)
 
 		switch (event[0]) {
 		case STMFTS_EV_CONTROLLER_READY:
+			/*
+			 * Configuring the older firmware polls for this with
+			 * the interrupt off: here the controller reset itself
+			 */
+			if (sdata->legacy && sdata->running)
+				schedule_work(&sdata->recover_work);
+			fallthrough;
 		case STMFTS_EV_SLEEP_OUT_CONTROLLER_READY:
 		case STMFTS_EV_STATUS:
 			complete(&sdata->cmd_done);
@@ -314,6 +333,8 @@ static irqreturn_t stmfts_irq_handler(int irq, void *dev)
 
 	guard(mutex)(&sdata->mutex);
 
+	sdata->last_irq = jiffies;
+
 	err = stmfts_read_events(sdata);
 	if (unlikely(err))
 		dev_err(&sdata->client->dev,
@@ -322,6 +343,138 @@ static irqreturn_t stmfts_irq_handler(int irq, void *dev)
 		stmfts_parse_events(sdata);
 
 	return IRQ_HANDLED;
+}
+
+/* Turn sensing on as the touchscreen is in use, with the mutex held */
+static int stmfts_sense_on(struct stmfts_data *sdata)
+{
+	struct device *dev = &sdata->client->dev;
+	int err;
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_OUT);
+	if (err)
+		return err;
+
+	err = i2c_smbus_write_byte(sdata->client, STMFTS_MS_MT_SENSE_ON);
+	if (err)
+		return err;
+
+	if (sdata->hover_enabled &&
+	    i2c_smbus_write_byte(sdata->client, STMFTS_SS_HOVER_SENSE_ON))
+		dev_warn(dev, "failed to enable hover\n");
+
+	if (sdata->use_key &&
+	    i2c_smbus_write_byte(sdata->client, STMFTS_MS_KEY_SENSE_ON))
+		dev_warn(dev, "failed to enable touchkey\n");
+
+	return 0;
+}
+
+/*
+ * A controller that was off or reset forgets its contacts: it will not say
+ * that they left, and numbers them anew when it is back. Let go of what is
+ * still down, or it stays down for good.
+ */
+static void stmfts_release_contacts(struct stmfts_data *sdata)
+{
+	int i;
+
+	for (i = 0; i < STMFTS_MAX_FINGERS; i++) {
+		input_mt_slot(sdata->input, i);
+		input_mt_report_slot_inactive(sdata->input);
+	}
+	input_mt_sync_frame(sdata->input);
+	if (sdata->use_key) {
+		input_report_key(sdata->input, KEY_BACK, 0);
+		input_report_key(sdata->input, KEY_MENU, 0);
+	}
+	input_sync(sdata->input);
+}
+
+static int stmfts_configure(struct stmfts_data *sdata);
+
+static void stmfts_recover_work(struct work_struct *work)
+{
+	struct stmfts_data *sdata =
+		container_of(work, struct stmfts_data, recover_work);
+	struct device *dev = &sdata->client->dev;
+	int err;
+
+	dev_warn(dev, "controller reset itself, setting it up again\n");
+
+	scoped_guard(mutex, &sdata->mutex)
+		stmfts_release_contacts(sdata);
+
+	/* disables the interrupt, whose handler takes the mutex */
+	err = stmfts_configure(sdata);
+	if (err) {
+		dev_err(dev, "failed to set the controller up: %d\n", err);
+		return;
+	}
+
+	guard(mutex)(&sdata->mutex);
+
+	sdata->last_irq = jiffies;
+	if (sdata->running) {
+		err = stmfts_sense_on(sdata);
+		if (err)
+			dev_err(dev, "failed to sense again: %d\n", err);
+	}
+}
+
+/*
+ * The supply may sag too far for the controller to raise its interrupt at
+ * all after resetting itself: when it has been quiet for a while, read an
+ * event and look for the one it gives when it is up again.
+ */
+static void stmfts_watchdog_work(struct work_struct *work)
+{
+	struct stmfts_data *sdata = container_of(to_delayed_work(work),
+						 struct stmfts_data,
+						 watchdog_work);
+	unsigned long quiet = msecs_to_jiffies(STMFTS_LEGACY_WATCHDOG_MS);
+	u8 *event = sdata->data;
+	int ret;
+
+	scoped_guard(mutex, &sdata->mutex) {
+		if (!sdata->running)
+			return;
+
+		if (time_after(jiffies, sdata->last_irq + quiet)) {
+			ret = i2c_smbus_read_i2c_block_data(sdata->client,
+							    STMFTS_READ_ONE_EVENT,
+							    STMFTS_EVENT_SIZE,
+							    event);
+			if (ret == STMFTS_EVENT_SIZE &&
+			    event[0] != STMFTS_EV_NO_EVENT) {
+				/* the rest of the stack is no event */
+				memset(event + STMFTS_EVENT_SIZE, 0,
+				       sizeof(sdata->data) - STMFTS_EVENT_SIZE);
+				stmfts_parse_events(sdata);
+			}
+		}
+	}
+
+	schedule_delayed_work(&sdata->watchdog_work, quiet);
+}
+
+static void stmfts_watchdog_start(struct stmfts_data *sdata)
+{
+	if (!sdata->legacy)
+		return;
+
+	sdata->last_irq = jiffies;
+	schedule_delayed_work(&sdata->watchdog_work,
+			      msecs_to_jiffies(STMFTS_LEGACY_WATCHDOG_MS));
+}
+
+static void stmfts_watchdog_stop(struct stmfts_data *sdata)
+{
+	if (!sdata->legacy)
+		return;
+
+	cancel_delayed_work_sync(&sdata->watchdog_work);
+	cancel_work_sync(&sdata->recover_work);
 }
 
 static int stmfts_command(struct stmfts_data *sdata, const u8 cmd)
@@ -377,6 +530,8 @@ static int stmfts_input_open(struct input_dev *dev)
 				 "failed to enable touchkey\n");
 	}
 
+	stmfts_watchdog_start(sdata);
+
 	return 0;
 }
 
@@ -401,6 +556,8 @@ static void stmfts_input_close(struct input_dev *dev)
 					 "failed to disable hover: %d\n", err);
 		}
 	}
+
+	stmfts_watchdog_stop(sdata);
 
 	if (sdata->use_key) {
 		err = i2c_smbus_write_byte(sdata->client,
@@ -767,6 +924,8 @@ static int stmfts_probe(struct i2c_client *client)
 	sdata->client = client;
 	mutex_init(&sdata->mutex);
 	init_completion(&sdata->cmd_done);
+	INIT_WORK(&sdata->recover_work, stmfts_recover_work);
+	INIT_DELAYED_WORK(&sdata->watchdog_work, stmfts_watchdog_work);
 
 	err = devm_regulator_bulk_get_const(dev,
 					    ARRAY_SIZE(stmfts_supplies),
@@ -863,6 +1022,9 @@ static int stmfts_probe(struct i2c_client *client)
 
 static void stmfts_remove(struct i2c_client *client)
 {
+	struct stmfts_data *sdata = i2c_get_clientdata(client);
+
+	stmfts_watchdog_stop(sdata);
 	pm_runtime_disable(&client->dev);
 }
 
@@ -894,25 +1056,10 @@ static int stmfts_runtime_resume(struct device *dev)
 static int stmfts_suspend(struct device *dev)
 {
 	struct stmfts_data *sdata = dev_get_drvdata(dev);
-	int i;
 
+	stmfts_watchdog_stop(sdata);
 	stmfts_power_off(sdata);
-
-	/*
-	 * The controller is off and forgets its contacts: it will not say
-	 * that they left, and numbers them anew when it is back. Let go of
-	 * what is still down, or it stays down for good.
-	 */
-	for (i = 0; i < STMFTS_MAX_FINGERS; i++) {
-		input_mt_slot(sdata->input, i);
-		input_mt_report_slot_inactive(sdata->input);
-	}
-	input_mt_sync_frame(sdata->input);
-	if (sdata->use_key) {
-		input_report_key(sdata->input, KEY_BACK, 0);
-		input_report_key(sdata->input, KEY_MENU, 0);
-	}
-	input_sync(sdata->input);
+	stmfts_release_contacts(sdata);
 
 	return 0;
 }
@@ -930,26 +1077,16 @@ static int stmfts_resume(struct device *dev)
 	 * Powering on leaves the controller asleep with sensing off: wake it
 	 * and sense again if the touchscreen is in use, as opening it did.
 	 */
-	guard(mutex)(&sdata->mutex);
+	scoped_guard(mutex, &sdata->mutex) {
+		if (!sdata->running)
+			return 0;
 
-	if (!sdata->running)
-		return 0;
+		err = stmfts_sense_on(sdata);
+		if (err)
+			return err;
+	}
 
-	err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_OUT);
-	if (err)
-		return err;
-
-	err = i2c_smbus_write_byte(sdata->client, STMFTS_MS_MT_SENSE_ON);
-	if (err)
-		return err;
-
-	if (sdata->hover_enabled &&
-	    i2c_smbus_write_byte(sdata->client, STMFTS_SS_HOVER_SENSE_ON))
-		dev_warn(dev, "failed to enable hover\n");
-
-	if (sdata->use_key &&
-	    i2c_smbus_write_byte(sdata->client, STMFTS_MS_KEY_SENSE_ON))
-		dev_warn(dev, "failed to enable touchkey\n");
+	stmfts_watchdog_start(sdata);
 
 	return 0;
 }
