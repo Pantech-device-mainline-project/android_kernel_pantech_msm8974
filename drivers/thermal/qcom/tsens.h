@@ -584,6 +584,9 @@ struct tsens_priv {
 
 	/* lock for upper/lower threshold interrupts */
 	spinlock_t			ul_lock;
+	/* before v2: sensors masked while violated, see tsens_mask_violation() */
+	unsigned long			masked;
+	struct delayed_work		rearm_work;
 
 	struct regmap_field		*rf[MAX_REGFIELDS];
 	struct tsens_context		ctx;

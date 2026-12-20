@@ -5,6 +5,7 @@
  */
 
 #include <linux/debugfs.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -681,6 +682,54 @@ static irqreturn_t tsens_critical_irq_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * Before v2 a threshold violation cannot be cleared: the level interrupt
+ * stays up while the sensor is beyond the threshold. If the zone update did
+ * not move the thresholds (the core's reading, rounded from the ADC code,
+ * is still on the other side of the trip), the threaded handler runs again
+ * at once, thousands of times a second. Mask what is still violated and
+ * enable it again a second later.
+ */
+#define TSENS_REARM_DELAY	HZ
+
+static void tsens_mask_violation(struct tsens_priv *priv, u32 hw_id)
+{
+	struct tsens_irq_data d;
+	unsigned long flags;
+	bool masked = false;
+
+	spin_lock_irqsave(&priv->ul_lock, flags);
+	if (tsens_threshold_violated(priv, hw_id, &d) > 0) {
+		if (d.up_viol)
+			tsens_set_interrupt(priv, hw_id, UPPER, false);
+		if (d.low_viol)
+			tsens_set_interrupt(priv, hw_id, LOWER, false);
+		masked = d.up_viol || d.low_viol;
+		if (masked)
+			__set_bit(hw_id, &priv->masked);
+	}
+	spin_unlock_irqrestore(&priv->ul_lock, flags);
+
+	if (masked)
+		schedule_delayed_work(&priv->rearm_work, TSENS_REARM_DELAY);
+}
+
+static void tsens_rearm_work(struct work_struct *work)
+{
+	struct tsens_priv *priv = container_of(to_delayed_work(work),
+					       struct tsens_priv, rearm_work);
+	unsigned long flags;
+	u32 hw_id;
+
+	spin_lock_irqsave(&priv->ul_lock, flags);
+	for_each_set_bit(hw_id, &priv->masked, BITS_PER_LONG) {
+		tsens_set_interrupt(priv, hw_id, LOWER, true);
+		tsens_set_interrupt(priv, hw_id, UPPER, true);
+	}
+	priv->masked = 0;
+	spin_unlock_irqrestore(&priv->ul_lock, flags);
+}
+
 /**
  * tsens_irq_thread - Threaded interrupt handler for uplow interrupts
  * @irq: irq number
@@ -712,6 +761,9 @@ static irqreturn_t tsens_irq_thread(int irq, void *data)
 			continue;
 
 		thermal_zone_device_update(s->tzd, THERMAL_EVENT_UNSPECIFIED);
+
+		if (tsens_version(priv) < VER_2_X)
+			tsens_mask_violation(priv, hw_id);
 
 		if (tsens_version(priv) < VER_0_1) {
 			/* Constraint: There is only 1 interrupt control register for all
@@ -782,6 +834,7 @@ static int tsens_set_trips(struct thermal_zone_device *tz, int low, int high)
 	regmap_field_write(priv->rf[UP_THRESH_0 + hw_id], high_val);
 	tsens_set_interrupt(priv, hw_id, LOWER, true);
 	tsens_set_interrupt(priv, hw_id, UPPER, true);
+	__clear_bit(hw_id, &priv->masked);
 
 	spin_unlock_irqrestore(&priv->ul_lock, flags);
 
@@ -1357,6 +1410,11 @@ static int tsens_register(struct tsens_priv *priv)
 		regmap_field_write(priv->rf[CRIT_THRESH_1],
 				   tsens_mC_to_hw(priv->sensor, 0));
 	}
+
+	ret = devm_delayed_work_autocancel(priv->dev, &priv->rearm_work,
+					   tsens_rearm_work);
+	if (ret)
+		return ret;
 
 	if (priv->feat->combo_int) {
 		ret = tsens_register_irq(priv, "combined",
