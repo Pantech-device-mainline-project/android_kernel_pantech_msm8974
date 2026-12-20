@@ -87,9 +87,54 @@ static void icedcc_putc(int ch)
 #define putc(ch)	icedcc_putc(ch)
 #endif
 
+#ifdef CONFIG_SERIAL_EARLYCON_RAMCON
+/* The decompressor allows no local symbols in .bss */
+int ramcon_started;
+
+#define RAMCON_CAP	(CONFIG_SERIAL_EARLYCON_RAMCON_SIZE - 12)
+
+/*
+ * Write into the ramoops console zone that earlycon=ramcon carries on. The
+ * log that is there stays: it is what the boots before this one left, and
+ * the only trace of a boot that hung.
+ */
+static void ramcon_putstr(const char *ptr)
+{
+	volatile unsigned int *hdr =
+		(volatile unsigned int *)CONFIG_SERIAL_EARLYCON_RAMCON_PHYS;
+	volatile unsigned char *data = (volatile unsigned char *)(hdr + 3);
+
+	if (!ramcon_started) {
+		ramcon_started = 1;
+
+		/* DBGC, the write position and the size, as persistent_ram */
+		if (hdr[0] != 0x43474244 || hdr[2] > RAMCON_CAP ||
+		    hdr[1] > hdr[2]) {
+			hdr[0] = 0x43474244;
+			hdr[1] = 0;
+			hdr[2] = 0;
+		} else {
+			ramcon_putstr("\n\n======== boot ========\n");
+		}
+	}
+
+	while (*ptr) {
+		if (hdr[1] >= RAMCON_CAP)
+			hdr[1] = 0;
+		data[hdr[1]++] = *ptr++;
+		if (hdr[2] < hdr[1])
+			hdr[2] = hdr[1];
+	}
+}
+#else
+static inline void ramcon_putstr(const char *ptr) { }
+#endif
+
 static void putstr(const char *ptr)
 {
 	char c;
+
+	ramcon_putstr(ptr);
 
 	while ((c = *ptr++) != '\0') {
 		if (c == '\n')
@@ -145,6 +190,32 @@ decompress_kernel(unsigned long output_start, unsigned long free_mem_ptr_p,
 #endif
 	arch_decomp_setup();
 
+#ifdef CONFIG_SERIAL_EARLYCON_RAMCON
+	{
+		/* arch_id carries the atags/dtb pointer in this debug build */
+		const unsigned char *p = (const unsigned char *)arch_id;
+		static const char hx[] = "0123456789abcdef";
+		char buf[80];
+		int i, n = 0;
+		unsigned long v;
+
+		buf[n++] = 'r'; buf[n++] = '2'; buf[n++] = '=';
+		for (i = 28; i >= 0; i -= 4)
+			buf[n++] = hx[(arch_id >> i) & 0xf];
+		buf[n++] = ' ';
+		for (i = 0; i < 16 && arch_id; i++) {
+			buf[n++] = hx[p[i] >> 4];
+			buf[n++] = hx[p[i] & 0xf];
+		}
+		buf[n++] = ' '; buf[n++] = 'o'; buf[n++] = '=';
+		v = output_start;
+		for (i = 28; i >= 0; i -= 4)
+			buf[n++] = hx[(v >> i) & 0xf];
+		buf[n++] = '\n';
+		buf[n] = 0;
+		ramcon_putstr(buf);
+	}
+#endif
 	putstr("Uncompressing Linux...");
 	ret = do_decompress(input_data, input_data_end - input_data,
 			    output_data, error);
