@@ -492,4 +492,5 @@
 	};
 };
 
+#include "qcom-msm8974pro-pantech-ef63-leds.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-audio.dtsi"

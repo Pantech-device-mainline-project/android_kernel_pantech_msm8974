@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The LEDs of the Pantech VEGA Iron 2 (EF63): the RGB indicator on the
+ * LPG of the PM8941 and the camera flash on its flash block.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/leds/common.h>
+
+&pm8941_chg_boost {
+	status = "okay";
+};
+
+/* The currents in mA, of which camera_v2 takes the half for this phone */
+&pm8941_flash {
+	status = "okay";
+
+	pm8941_flash0: led@0 {
+		reg = <0>;
+		linux,default-trigger = "flash0_trigger";
+		qcom,current = <800>;
+	};
+
+	pm8941_flash1: led@1 {
+		reg = <1>;
+		linux,default-trigger = "flash1_trigger";
+		qcom,current = <800>;
+	};
+
+	pm8941_torch: led@2 {
+		reg = <2>;
+		linux,default-trigger = "torch_trigger";
+		qcom,current = <400>;
+	};
+};
