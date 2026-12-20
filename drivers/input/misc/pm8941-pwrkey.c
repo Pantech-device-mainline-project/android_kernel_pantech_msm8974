@@ -85,8 +85,9 @@ struct pm8941_pwrkey {
 };
 
 static int pm8941_reboot_notify(struct notifier_block *nb,
-				unsigned long code, void *unused)
+				unsigned long code, void *data)
 {
+	const char *cmd = data;
 	struct pm8941_pwrkey *pwrkey = container_of(nb, struct pm8941_pwrkey,
 						    reboot_notifier);
 	unsigned int enable_reg;
@@ -121,7 +122,13 @@ static int pm8941_reboot_notify(struct notifier_block *nb,
 		break;
 	case SYS_RESTART:
 	default:
-		if (reboot_mode == REBOOT_WARM)
+		/*
+		 * A hard reset clears the restart reason the bootloader reads
+		 * from IMEM, so warm reset into recovery and fastboot
+		 */
+		if (reboot_mode == REBOOT_WARM ||
+		    (cmd && (!strcmp(cmd, "recovery") ||
+			     !strcmp(cmd, "bootloader"))))
 			reset_type = PON_PS_HOLD_TYPE_WARM_RESET;
 		else
 			reset_type = PON_PS_HOLD_TYPE_HARD_RESET;
