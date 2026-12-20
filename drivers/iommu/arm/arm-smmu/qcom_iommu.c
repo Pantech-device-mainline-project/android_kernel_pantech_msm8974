@@ -411,6 +411,8 @@ static void qcom_iommu_unhalt(struct qcom_iommu_dev *qcom_iommu)
 static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
 				   struct qcom_iommu_ctx *ctx)
 {
+	unsigned int val;
+
 	qcom_iommu_halt(qcom_iommu);
 
 	/* Disable context bank before programming */
@@ -437,6 +439,16 @@ static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
 	/* MAIRs (stage-1 only) */
 	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0, ctx->mair[0]);
 	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1, ctx->mair[1]);
+
+	/*
+	 * The TLB still holds the walks of the domain the bank served last,
+	 * under the same ASID: drop them before the new tables go live.
+	 */
+	iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIASID, ctx->asid);
+	iommu_writel(ctx, ARM_SMMU_CB_TLBSYNC, 0);
+	if (readl_poll_timeout(ctx->base + ARM_SMMU_CB_TLBSTATUS, val,
+			       !(val & 0x1), 0, 5000000))
+		dev_err(ctx->dev, "timeout waiting for TLB SYNC\n");
 
 	/* SCTLR */
 	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr);
@@ -621,6 +633,8 @@ static int qcom_iommu_attach_dev(struct iommu_domain *domain,
 {
 	struct qcom_iommu_dev *qcom_iommu = dev_iommu_priv_get(dev);
 	struct qcom_iommu_domain *qcom_domain = to_qcom_iommu_domain(domain);
+	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+	unsigned int i;
 	int ret;
 
 	if (!qcom_iommu) {
@@ -641,6 +655,23 @@ static int qcom_iommu_attach_dev(struct iommu_domain *domain,
 	 */
 	if (qcom_domain->iommu != qcom_iommu)
 		return -EINVAL;
+
+	/*
+	 * A domain attached again after a detach finds its context banks
+	 * turned off: qcom_iommu_init_domain() programs them only the first
+	 * time, and the masters would then go through untranslated, their
+	 * IO virtual addresses taken for physical ones. Program them again.
+	 */
+	pm_runtime_get_sync(qcom_iommu->dev);
+	for (i = 0; i < fwspec->num_ids; i++) {
+		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+
+		if (ctx->domain != domain) {
+			qcom_iommu_program_ctx(qcom_iommu, ctx);
+			ctx->domain = domain;
+		}
+	}
+	pm_runtime_put_sync(qcom_iommu->dev);
 
 	return 0;
 }
