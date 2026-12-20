@@ -55,6 +55,9 @@ struct mdp5_smp_state {
 
 	/* released pipes (hw updated at _complete_commit()): */
 	unsigned long released;
+
+	/* blocks of released clients, maybe in use until _complete_commit(): */
+	mdp5_smp_state_t pending;
 };
 
 struct mdp5_kms;
@@ -76,6 +79,7 @@ void mdp5_smp_dump(struct mdp5_smp *smp, struct drm_printer *p,
 uint32_t mdp5_smp_calculate(struct mdp5_smp *smp,
 		const struct msm_format *format,
 		u32 width, bool hdecim);
+bool mdp5_smp_covers(uint32_t have, uint32_t need);
 
 int mdp5_smp_assign(struct mdp5_smp *smp, struct mdp5_smp_state *state,
 		enum mdp5_pipe pipe, uint32_t blkcfg);
