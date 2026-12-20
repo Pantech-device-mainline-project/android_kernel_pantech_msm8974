@@ -35,4 +35,16 @@ config QRTR_MHI
 	  Say Y here to support MHI based ipcrouter channels. MHI is the
 	  transport used for communicating to external modems.
 
+config QRTR_MSM_IPC
+	tristate "IPC router sockets of the vendor kernels"
+	help
+	  Say Y here to give user space that was built for the IPC router of
+	  the Qualcomm vendor kernels its sockets (AF_MSM_IPC), on top of
+	  QRTR. The QMI libraries of the vendor of the older Android devices
+	  need them to reach the services of the remote processors, for
+	  example the sensors behind the audio DSP.
+
+	  The address family is number 27, as in those kernels, which is
+	  AF_IB in mainline.
+
 endif # QRTR
