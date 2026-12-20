@@ -15,6 +15,7 @@
 #include <linux/smp.h>
 #include <linux/io.h>
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <soc/qcom/spm.h>
 
 #include <asm/smp_plat.h>
 
@@ -48,17 +49,32 @@ extern void secondary_startup_arm(void);
 /* The offline cores that qcom_boot_secondary() has called back */
 static struct cpumask qcom_cpu_called;
 
+/* How an offline core waits, if not in WFI: set by the SPM cpuidle driver */
+static void (*qcom_cpu_die_wait)(void);
+
+void qcom_smp_set_die_wait(void (*wait)(void))
+{
+	WRITE_ONCE(qcom_cpu_die_wait, wait);
+}
+
 static void qcom_cpu_die(unsigned int cpu)
 {
+	void (*wait)(void);
+
 	/*
-	 * WFI may return at any time, and it does whenever something is
+	 * The wait may return at any time, and it does whenever something is
 	 * pending for the core. Only the call of qcom_boot_secondary() may
 	 * take the core back into the kernel: a core that returned unasked
 	 * would run secondary_start_kernel() and mark itself online behind
 	 * the back of the hotplug core.
 	 */
-	while (!cpumask_test_and_clear_cpu(cpu, &qcom_cpu_called))
-		wfi();
+	while (!cpumask_test_and_clear_cpu(cpu, &qcom_cpu_called)) {
+		wait = READ_ONCE(qcom_cpu_die_wait);
+		if (wait)
+			wait();
+		else
+			wfi();
+	}
 }
 #endif
 

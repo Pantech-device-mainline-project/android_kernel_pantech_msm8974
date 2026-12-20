@@ -158,6 +158,19 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
 	return ret;
 }
 
+static DEFINE_PER_CPU(struct spm_driver_data *, qcom_cpu_spm);
+
+/*
+ * An offline core is power collapsed rather than left in WFI, as the vendor
+ * kernel does: a core in WFI is still powered, so the L2 cache and with it
+ * the system could never go down while one is offline. The call of the
+ * hotplug code ends it as an interrupt would.
+ */
+static void qcom_spm_die_wait(void)
+{
+	qcom_cpu_spc(__this_cpu_read(qcom_cpu_spm));
+}
+
 static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
 					  struct cpuidle_driver *drv, int idx)
 {
@@ -229,6 +242,7 @@ static int spm_cpuidle_register(struct device *cpuidle_dev, int cpu)
 	if (!data->spm)
 		return -EINVAL;
 
+	per_cpu(qcom_cpu_spm, cpu) = data->spm;
 	data->cpuidle_driver = qcom_spm_idle_driver;
 	data->cpuidle_driver.cpumask = (struct cpumask *)cpumask_of(cpu);
 
@@ -345,6 +359,11 @@ static int spm_cpuidle_drv_probe(struct platform_device *pdev)
 				"Cannot register for CPU%d: %d\n", cpu, ret);
 		}
 	}
+
+	for_each_present_cpu(cpu)
+		if (!per_cpu(qcom_cpu_spm, cpu))
+			return 0;
+	qcom_smp_set_die_wait(qcom_spm_die_wait);
 
 	return 0;
 }
