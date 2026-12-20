@@ -253,6 +253,17 @@ config HP_ILO
 	  To compile this driver as a module, choose M here: the
 	  module will be called hpilo.
 
+config QCOM_SSC_TIME
+	tristate "Time of the sensor core of the Qualcomm audio DSP"
+	depends on ARM_ARCH_TIMER
+	help
+	  The clock of the sensor core of the audio DSP of the older
+	  Snapdragon SoCs, as /dev/sensors, for the sensor daemon of the
+	  vendor, which stamps the sensor samples with it.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called qcom-ssc-time.
+
 config QCOM_COINCELL
 	tristate "Qualcomm coincell charger support"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST
