@@ -898,6 +898,8 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 	ret = qcom_slim_ngd_tx_msg_post(ctrl, pbuf, txn->rl);
 	if (ret) {
 		mutex_unlock(&ctrl->tx_lock);
+		if (usr_msg)
+			slim_free_txn_tid(sctrl, txn);
 		return ret;
 	}
 
