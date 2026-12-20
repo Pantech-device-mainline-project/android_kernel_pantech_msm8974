@@ -1298,6 +1298,20 @@ static int spi_qup_resume(struct device *device)
 	if (ret)
 		goto disable_clk;
 
+	/*
+	 * A controller that was runtime suspended still is, as far as the
+	 * runtime PM knows, which will turn the clocks on again when it is
+	 * resumed: leave them off, or each time the system sleeps leaves
+	 * them enabled once more, for good.
+	 */
+	if (pm_runtime_status_suspended(device)) {
+		ret = spi_qup_pm_suspend_runtime(device);
+		if (ret)
+			return ret;
+
+		return spi_controller_resume(host);
+	}
+
 	ret = spi_controller_resume(host);
 	if (ret)
 		goto disable_clk;
