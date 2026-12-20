@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Iron 2 of KT (IM-A910K, EF63K)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974pro-pantech-ef63.dtsi"
+
+/ {
+	model = "Pantech VEGA Iron 2 (IM-A910K)";
+	compatible = "pantech,ef63k", "pantech,ef63", "qcom,msm8974pro",
+		     "qcom,msm8974";
+
+	/* PT1.0, WS1.0, WS1.5, WS2.0, TP1.0 and TP2.0, as the vendor kernel */
+	qcom,board-id = <6321 0>, <6323 0>, <63235 0>,
+			<6324 0>, <6325 0>, <6326 0>;
+};

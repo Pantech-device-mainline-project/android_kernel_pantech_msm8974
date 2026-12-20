@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Iron 2 of SK Telecom (IM-A910S, EF63S)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974pro-pantech-ef63.dtsi"
+
+/ {
+	model = "Pantech VEGA Iron 2 (IM-A910S)";
+	compatible = "pantech,ef63s", "pantech,ef63", "qcom,msm8974pro",
+		     "qcom,msm8974";
+
+	/* PT1.0, WS1.0, WS1.5, WS2.0, TP1.0 and TP2.0, as the vendor kernel */
+	qcom,board-id = <6311 0>, <6313 0>, <63135 0>,
+			<6314 0>, <6315 0>, <6316 0>;
+};
