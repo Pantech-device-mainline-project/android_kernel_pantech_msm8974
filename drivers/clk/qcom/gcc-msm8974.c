@@ -31,6 +31,20 @@ enum {
 	P_GPLL4,
 };
 
+/*
+ * GPLL0 is turned on and off by the vote of the APSS alone, which two
+ * clocks share: gpll0_vote for the peripherals, on the XO that the RPM keeps
+ * while the APSS sleeps for as long as one of them runs, and gpll0_ao_vote
+ * for the Krait cores, on the XO that it keeps only while the APSS is
+ * active, as the vendor kernels have them. The cores are on GPLL0 whenever
+ * their own PLLs are not ready, also while the system sleeps: were they on
+ * gpll0_vote, XO could never be shut down.
+ *
+ * The PLLs under the votes only tell the rate: one that is turned off by
+ * hand once its last user is gone would stop the cores on the other.
+ */
+static struct clk_ops gpll0_ops;
+
 static struct clk_pll gpll0 = {
 	.l_reg = 0x0004,
 	.m_reg = 0x0008,
@@ -45,8 +59,64 @@ static struct clk_pll gpll0 = {
 			.fw_name = "xo", .name = "xo_board",
 		},
 		.num_parents = 1,
-		.ops = &clk_pll_ops,
+		.ops = &gpll0_ops,
 	},
+};
+
+static struct clk_pll gpll0_ao = {
+	.l_reg = 0x0004,
+	.m_reg = 0x0008,
+	.n_reg = 0x000c,
+	.config_reg = 0x0014,
+	.mode_reg = 0x0000,
+	.status_reg = 0x001c,
+	.status_bit = 17,
+	.clkr.hw.init = &(struct clk_init_data){
+		.name = "gpll0_ao",
+		.parent_data = &(const struct clk_parent_data){
+			.fw_name = "xo_a", .name = "xo_board",
+		},
+		.num_parents = 1,
+		.ops = &gpll0_ops,
+	},
+};
+
+static struct clk_regmap gpll0_vote;
+static struct clk_regmap gpll0_ao_vote;
+static unsigned int gpll0_votes;
+
+static unsigned int gpll0_vote_bit(struct clk_hw *hw)
+{
+	return hw == &gpll0_ao_vote.hw ? BIT(1) : BIT(0);
+}
+
+/* Both are called under the enable lock of the clock framework */
+static int gpll0_vote_enable(struct clk_hw *hw)
+{
+	unsigned int votes = gpll0_votes;
+	int ret;
+
+	gpll0_votes |= gpll0_vote_bit(hw);
+	if (votes)
+		return 0;
+
+	ret = clk_pll_vote_ops.enable(hw);
+	if (ret)
+		gpll0_votes = votes;
+
+	return ret;
+}
+
+static void gpll0_vote_disable(struct clk_hw *hw)
+{
+	gpll0_votes &= ~gpll0_vote_bit(hw);
+	if (!gpll0_votes)
+		clk_pll_vote_ops.disable(hw);
+}
+
+static const struct clk_ops gpll0_vote_ops = {
+	.enable = gpll0_vote_enable,
+	.disable = gpll0_vote_disable,
 };
 
 static struct clk_regmap gpll0_vote = {
@@ -58,7 +128,25 @@ static struct clk_regmap gpll0_vote = {
 			&gpll0.clkr.hw,
 		},
 		.num_parents = 1,
-		.ops = &clk_pll_vote_ops,
+		.ops = &gpll0_vote_ops,
+	},
+};
+
+static struct clk_regmap gpll0_ao_vote = {
+	.enable_reg = 0x1480,
+	.enable_mask = BIT(0),
+	.hw.init = &(struct clk_init_data){
+		.name = "gpll0_ao_vote",
+		.parent_hws = (const struct clk_hw*[]){
+			&gpll0_ao.clkr.hw,
+		},
+		.num_parents = 1,
+		/*
+		 * The cores may be on it from the boot loader on, before
+		 * their clock controller is there to say so
+		 */
+		.flags = CLK_IS_CRITICAL,
+		.ops = &gpll0_vote_ops,
 	},
 };
 
@@ -115,15 +203,43 @@ static const struct clk_parent_data gcc_xo_gpll0_gpll4[] = {
 	{ .hw = &gpll4_vote.hw },
 };
 
+/*
+ * The clocks of the buses belong to the RPM, which runs them as the masters
+ * ask it to and stops them once all of them sleep. They are here for their
+ * rate and for the branches under them, and have no parent: with one, a
+ * branch that stays on while the system sleeps, as those of the modem do,
+ * would keep GPLL0 and with it XO for a clock that the RPM takes care of.
+ */
+static unsigned long gcc_noc_recalc_rate(struct clk_hw *hw,
+					 unsigned long parent_rate)
+{
+	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+	unsigned long rate;
+	u32 cfg, hid;
+
+	if (regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + 4, &cfg))
+		return 0;
+
+	/* Source 1 is GPLL0, at 600 MHz; the others are not used: XO */
+	rate = ((cfg >> 8) & 0x7) == 1 ? 600000000 : 19200000;
+	hid = cfg & GENMASK(rcg->hid_width - 1, 0);
+	if (hid)
+		rate = rate * 2 / (hid + 1);
+
+	return rate;
+}
+
+static const struct clk_ops gcc_noc_ops = {
+	.recalc_rate = gcc_noc_recalc_rate,
+};
+
 static struct clk_rcg2 config_noc_clk_src = {
 	.cmd_rcgr = 0x0150,
 	.hid_width = 5,
 	.parent_map = gcc_xo_gpll0_map,
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "config_noc_clk_src",
-		.parent_data = gcc_xo_gpll0,
-		.num_parents = ARRAY_SIZE(gcc_xo_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &gcc_noc_ops,
 	},
 };
 
@@ -133,9 +249,7 @@ static struct clk_rcg2 periph_noc_clk_src = {
 	.parent_map = gcc_xo_gpll0_map,
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "periph_noc_clk_src",
-		.parent_data = gcc_xo_gpll0,
-		.num_parents = ARRAY_SIZE(gcc_xo_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &gcc_noc_ops,
 	},
 };
 
@@ -145,9 +259,7 @@ static struct clk_rcg2 system_noc_clk_src = {
 	.parent_map = gcc_xo_gpll0_map,
 	.clkr.hw.init = &(struct clk_init_data){
 		.name = "system_noc_clk_src",
-		.parent_data = gcc_xo_gpll0,
-		.num_parents = ARRAY_SIZE(gcc_xo_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &gcc_noc_ops,
 	},
 };
 
@@ -2481,6 +2593,8 @@ static struct gdsc usb_hs_hsic_gdsc = {
 static struct clk_regmap *gcc_msm8226_clocks[] = {
 	[GPLL0] = &gpll0.clkr,
 	[GPLL0_VOTE] = &gpll0_vote,
+	[GPLL0_AO] = &gpll0_ao.clkr,
+	[GPLL0_AO_VOTE] = &gpll0_ao_vote,
 	[GPLL1] = &gpll1.clkr,
 	[GPLL1_VOTE] = &gpll1_vote,
 	[CONFIG_NOC_CLK_SRC] = &config_noc_clk_src.clkr,
@@ -2596,6 +2710,8 @@ static const struct qcom_cc_desc gcc_msm8226_desc = {
 static struct clk_regmap *gcc_msm8974_clocks[] = {
 	[GPLL0] = &gpll0.clkr,
 	[GPLL0_VOTE] = &gpll0_vote,
+	[GPLL0_AO] = &gpll0_ao.clkr,
+	[GPLL0_AO_VOTE] = &gpll0_ao_vote,
 	[CONFIG_NOC_CLK_SRC] = &config_noc_clk_src.clkr,
 	[PERIPH_NOC_CLK_SRC] = &periph_noc_clk_src.clkr,
 	[SYSTEM_NOC_CLK_SRC] = &system_noc_clk_src.clkr,
@@ -2890,6 +3006,8 @@ static int gcc_msm8974_probe(struct platform_device *pdev)
 		else
 			msm8974_pro_clock_override();
 	}
+
+	gpll0_ops.recalc_rate = clk_pll_ops.recalc_rate;
 
 	ret = qcom_cc_register_board_clk(dev, "xo_board", "xo", 19200000);
 	if (ret)
