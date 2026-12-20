@@ -253,6 +253,18 @@ config HP_ILO
 	  To compile this driver as a module, choose M here: the
 	  module will be called hpilo.
 
+config FPC1080
+	tristate "Fingerprint Cards FPC1080 swipe sensor"
+	depends on SPI && GPIOLIB
+	help
+	  The FPC1080 fingerprint sensor, over which the finger is drawn.
+	  The driver hands the frames of a swipe to user space through
+	  /dev/fpc1080, with the interface of the driver of the vendor, and
+	  user space does the matching.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called fpc1080.
+
 config QCOM_SSC_TIME
 	tristate "Time of the sensor core of the Qualcomm audio DSP"
 	depends on ARM_ARCH_TIMER
