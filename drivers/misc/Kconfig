@@ -253,6 +253,16 @@ config HP_ILO
 	  To compile this driver as a module, choose M here: the
 	  module will be called hpilo.
 
+config FC8080
+	tristate "FCI FC8080 T-DMB receiver"
+	depends on SPI
+	help
+	  The T-DMB receiver FCI FC8080 on SPI, as /dev/tdmb, as found in the
+	  Pantech VEGA Iron 2.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called fc8080.
+
 config FPC1080
 	tristate "Fingerprint Cards FPC1080 swipe sensor"
 	depends on SPI && GPIOLIB

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The T-DMB receiver of the Pantech VEGA Iron 2 (EF63): an FCI FC8080 on
+ * BLSP1 QUP1 SPI.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&blsp1_spi1 {
+	status = "okay";
+
+	tdmb@0 {
+		compatible = "fci,fc8080";
+		reg = <0>;
+		spi-max-frequency = <10800000>;
+		interrupts-extended = <&tlmm 92 IRQ_TYPE_EDGE_FALLING>;
+		clocks = <&rpmcc RPM_SMD_CXO_A1>;
+		clock-names = "xo";
+		power-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&fc8080_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	fc8080_default: fc8080-default-state {
+		power-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		irq-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
