@@ -172,6 +172,14 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	DBG("%s: check (%d -> %d)", plane->name,
 			plane_enabled(old_state), plane_enabled(state));
 
+	ret = mdp5_pipe_check_owner(state->state, plane, &mdp5_state->hwpipe);
+	if (ret)
+		return ret;
+
+	ret = mdp5_pipe_check_owner(state->state, plane, &mdp5_state->r_hwpipe);
+	if (ret)
+		return ret;
+
 	max_width = config->hw->lm.max_width << 16;
 	max_height = config->hw->lm.max_height << 16;
 
@@ -253,10 +261,21 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 			const struct msm_format *format =
 				msm_framebuffer_format(state->fb);
 
-			blkcfg = mdp5_smp_calculate(mdp5_kms->smp, format,
-					state->src_w >> 16, false);
+			u32 width = max_t(u32, state->src_w >> 16,
+					  crtc_state->mode.hdisplay);
 
-			if (mdp5_state->hwpipe && (mdp5_state->hwpipe->blkcfg != blkcfg))
+			/*
+			 * The SMP blocks are not double buffered, so a plane
+			 * should keep its hwpipe while it moves or changes
+			 * format: size the blocks for the width of the display,
+			 * as the vendor driver does, and only look for another
+			 * hwpipe if this one has too few.
+			 */
+			blkcfg = mdp5_smp_calculate(mdp5_kms->smp, format,
+						    width, false);
+
+			if (mdp5_state->hwpipe &&
+			    !mdp5_smp_covers(mdp5_state->hwpipe->blkcfg, blkcfg))
 				new_hwpipe = true;
 		}
 
