@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/pwm.h>
@@ -211,6 +212,11 @@ struct lpg {
 	u32 triled_src;
 	bool triled_has_atc_ctl;
 	bool triled_has_src_sel;
+
+	struct delayed_work rainbow_work;
+	struct lpg_led *rainbow_leds[3];
+	unsigned int rainbow_hue;
+	bool rainbow;
 
 	unsigned int num_channels;
 	struct lpg_channel channels[] __counted_by(num_channels);
@@ -854,11 +860,124 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 	}
 }
 
+/*
+ * The boot rainbow of Pantech's phones: the red, green and blue LEDs cycle
+ * through the hues from the probe until userspace first sets one of them.
+ */
+#define LPG_RAINBOW_STEPS	(6 * 256)
+#define LPG_RAINBOW_STEP	8
+#define LPG_RAINBOW_PERIOD_MS	20
+
+/* The weights of red, green and blue, in percent, that make the mix white */
+static const unsigned int lpg_rainbow_weight[3] = { 43, 100, 93 };
+
+static void lpg_rainbow_set(struct lpg *lpg, const unsigned int rgb[3])
+{
+	struct lpg_led *led;
+	struct mc_subled info;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		led = lpg->rainbow_leds[i];
+		info.brightness = rgb[i] * lpg_rainbow_weight[i] / 100 *
+				  led->cdev.max_brightness / 255;
+		lpg_brightness_set(led, &led->cdev, &info);
+	}
+}
+
+static void lpg_rainbow_work(struct work_struct *work)
+{
+	struct lpg *lpg = container_of(to_delayed_work(work), struct lpg,
+				       rainbow_work);
+	unsigned int sector = lpg->rainbow_hue / 256;
+	unsigned int up = lpg->rainbow_hue % 256;
+	unsigned int down = 255 - up;
+	unsigned int rgb[3];
+
+	switch (sector) {
+	case 0: rgb[0] = 255;  rgb[1] = up;   rgb[2] = 0;    break;
+	case 1: rgb[0] = down; rgb[1] = 255;  rgb[2] = 0;    break;
+	case 2: rgb[0] = 0;    rgb[1] = 255;  rgb[2] = up;   break;
+	case 3: rgb[0] = 0;    rgb[1] = down; rgb[2] = 255;  break;
+	case 4: rgb[0] = up;   rgb[1] = 0;    rgb[2] = 255;  break;
+	default: rgb[0] = 255; rgb[1] = 0;    rgb[2] = down; break;
+	}
+
+	mutex_lock(&lpg->lock);
+	if (lpg->rainbow)
+		lpg_rainbow_set(lpg, rgb);
+	mutex_unlock(&lpg->lock);
+
+	lpg->rainbow_hue = (lpg->rainbow_hue + LPG_RAINBOW_STEP) % LPG_RAINBOW_STEPS;
+	if (READ_ONCE(lpg->rainbow))
+		schedule_delayed_work(&lpg->rainbow_work,
+				      msecs_to_jiffies(LPG_RAINBOW_PERIOD_MS));
+}
+
+static void lpg_rainbow_stop(struct lpg *lpg)
+{
+	static const unsigned int off[3];
+
+	if (!READ_ONCE(lpg->rainbow))
+		return;
+
+	mutex_lock(&lpg->lock);
+	if (lpg->rainbow) {
+		WRITE_ONCE(lpg->rainbow, false);
+		mutex_unlock(&lpg->lock);
+		cancel_delayed_work_sync(&lpg->rainbow_work);
+		mutex_lock(&lpg->lock);
+		lpg_rainbow_set(lpg, off);
+	}
+	mutex_unlock(&lpg->lock);
+}
+
+static void lpg_rainbow_cancel(void *data)
+{
+	struct lpg *lpg = data;
+
+	WRITE_ONCE(lpg->rainbow, false);
+	cancel_delayed_work_sync(&lpg->rainbow_work);
+}
+
+/* Off-mode charging shows the battery instead */
+static bool lpg_rainbow_charger_mode(void)
+{
+	const char *bootargs;
+
+	return !of_property_read_string(of_chosen, "bootargs", &bootargs) &&
+	       strstr(bootargs, "androidboot.mode=charger");
+}
+
+static int lpg_rainbow_start(struct lpg *lpg)
+{
+	int i;
+
+	if (!device_property_read_bool(lpg->dev, "pantech,boot-rainbow") ||
+	    lpg_rainbow_charger_mode())
+		return 0;
+
+	for (i = 0; i < 3; i++)
+		if (!lpg->rainbow_leds[i]) {
+			dev_warn(lpg->dev, "no %s LED for the boot rainbow\n",
+				 (const char *[]){ "red", "green", "blue" }[i]);
+			return 0;
+		}
+
+	INIT_DELAYED_WORK(&lpg->rainbow_work, lpg_rainbow_work);
+	lpg->rainbow = true;
+	schedule_delayed_work(&lpg->rainbow_work, 0);
+
+	return devm_add_action_or_reset(lpg->dev, lpg_rainbow_cancel, lpg);
+}
+
 static int lpg_brightness_single_set(struct led_classdev *cdev,
 				     enum led_brightness value)
 {
 	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
 	struct mc_subled info;
+
+	lpg_rainbow_stop(led->lpg);
 
 	mutex_lock(&led->lpg->lock);
 
@@ -934,6 +1053,8 @@ static int lpg_blink_single_set(struct led_classdev *cdev,
 {
 	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
 	int ret;
+
+	lpg_rainbow_stop(led->lpg);
 
 	mutex_lock(&led->lpg->lock);
 
@@ -1134,6 +1255,8 @@ static int lpg_pattern_single_set(struct led_classdev *cdev,
 {
 	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
 	int ret;
+
+	lpg_rainbow_stop(led->lpg);
 
 	ret = lpg_pattern_set(led, pattern, len, repeat);
 	if (ret < 0)
@@ -1433,6 +1556,18 @@ static int lpg_add_led(struct lpg *lpg, struct fwnode_handle *fw)
 		if (ret < 0)
 			return ret;
 
+		switch (led->channels[0]->color) {
+		case LED_COLOR_ID_RED:
+			lpg->rainbow_leds[0] = led;
+			break;
+		case LED_COLOR_ID_GREEN:
+			lpg->rainbow_leds[1] = led;
+			break;
+		case LED_COLOR_ID_BLUE:
+			lpg->rainbow_leds[2] = led;
+			break;
+		}
+
 		cdev = &led->cdev;
 		cdev->brightness_set_blocking = lpg_brightness_single_set;
 		cdev->blink_set = lpg_blink_single_set;
@@ -1651,7 +1786,11 @@ static int lpg_probe(struct platform_device *pdev)
 	for (i = 0; i < lpg->num_channels; i++)
 		lpg_apply_dtest(&lpg->channels[i]);
 
-	return lpg_add_pwm(lpg);
+	ret = lpg_add_pwm(lpg);
+	if (ret)
+		return ret;
+
+	return lpg_rainbow_start(lpg);
 }
 
 static const struct lpg_data pm660l_lpg_data = {
