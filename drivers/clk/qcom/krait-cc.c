@@ -29,6 +29,15 @@ static unsigned int sec_mux_map[] = {
 	0,
 };
 
+/*
+ * The secondary mux of the Krait cores without an own aux clock (MSM8974):
+ * selector 0 is QSB, selector 2 the aux clock, half of GPLL0.
+ */
+static unsigned int sec_mux_map_shared_aux[] = {
+	0,
+	2,
+};
+
 static unsigned int pri_mux_map[] = {
 	1,
 	2,
@@ -56,7 +65,7 @@ static int krait_notifier_cb(struct notifier_block *nb,
 	 * clk framework itself would have changed the parent for the new rate.
 	 * Only otherwise, put back to the old parent.
 	 */
-	} else if (event == POST_RATE_CHANGE) {
+	} else if (event == POST_RATE_CHANGE || event == ABORT_RATE_CHANGE) {
 		if (!mux->reparent)
 			ret = krait_mux_clk_ops.set_parent(&mux->hw,
 							   mux->old_index);
@@ -191,7 +200,15 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
 		sec_mux_list[1].fw_name = parent_name;
 		sec_mux_list[1].name = parent_name;
 	} else {
-		sec_mux_list[1].name = "apu_aux";
+		/*
+		 * With the name alone the parent would be looked up as the
+		 * first clock of the device tree node.
+		 */
+		sec_mux_list[1].fw_name = "acpu_aux";
+		sec_mux_list[1].name = "acpu_aux";
+		mux->parent_map = sec_mux_map_shared_aux;
+		/* The aux clock: QSB does not run a core */
+		mux->safe_sel = 1;
 	}
 
 	ret = devm_clk_hw_register(dev, &mux->hw);
@@ -323,6 +340,24 @@ err:
 	return pri_mux;
 }
 
+/*
+ * The primary mux falls back on the secondary one while its HFPLL is
+ * reprogrammed. Forcing the rates at probe leaves the secondary mux on QSB,
+ * which does not run a core: put it back on the aux clock.
+ */
+static void krait_sec_mux_to_aux(struct clk_hw *pri_mux)
+{
+	struct clk_hw *sec_mux = clk_hw_get_parent_by_index(pri_mux, 2);
+	struct clk_hw *aux;
+
+	if (!sec_mux)
+		return;
+
+	aux = clk_hw_get_parent_by_index(sec_mux, 1);
+	if (aux)
+		clk_hw_set_parent(sec_mux, aux);
+}
+
 static struct clk *krait_of_get(struct of_phandle_args *clkspec, void *data)
 {
 	unsigned int idx = clkspec->args[0];
@@ -358,10 +393,22 @@ static int krait_cc_probe(struct platform_device *pdev)
 		return PTR_ERR(clk);
 
 	if (!unique_aux) {
-		clk = clk_register_fixed_factor(dev, "acpu_aux",
-						"gpll0_vote", 0, 1, 2);
-		if (IS_ERR(clk))
-			return PTR_ERR(clk);
+		struct clk_hw *aux;
+
+		/*
+		 * The one that the device tree gives, which may be on the XO
+		 * that is only kept while the APSS is active, if it does
+		 */
+		if (of_property_match_string(dev->of_node, "clock-names",
+					     "gpll0_vote") >= 0)
+			aux = devm_clk_hw_register_fixed_factor_fwname(dev,
+					dev->of_node, "acpu_aux", "gpll0_vote",
+					0, 1, 2);
+		else
+			aux = clk_hw_register_fixed_factor(dev, "acpu_aux",
+					"gpll0_vote", 0, 1, 2);
+		if (IS_ERR(aux))
+			return PTR_ERR(aux);
 	}
 
 	/* Krait configurations have at most 4 CPUs and one L2 */
@@ -414,6 +461,8 @@ static int krait_cc_probe(struct platform_device *pdev)
 	clk_set_rate(clks[l2_mux], aux_rate);
 	clk_set_rate(clks[l2_mux], 2);
 	clk_set_rate(clks[l2_mux], cur_rate);
+	if (!unique_aux)
+		krait_sec_mux_to_aux(l2_pri_mux);
 	pr_info("L2 @ %lu KHz\n", clk_get_rate(clks[l2_mux]) / 1000);
 	for_each_possible_cpu(cpu) {
 		clk = clks[cpu];
@@ -426,6 +475,8 @@ static int krait_cc_probe(struct platform_device *pdev)
 		clk_set_rate(clk, aux_rate);
 		clk_set_rate(clk, 2);
 		clk_set_rate(clk, cur_rate);
+		if (!unique_aux)
+			krait_sec_mux_to_aux(__clk_get_hw(clk));
 		pr_info("CPU%d @ %lu KHz\n", cpu, clk_get_rate(clk) / 1000);
 	}
 
