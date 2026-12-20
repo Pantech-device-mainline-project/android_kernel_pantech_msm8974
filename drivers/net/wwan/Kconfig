@@ -75,6 +75,17 @@ config QCOM_BAM_DMUX
 	  To compile this driver as a module, choose M here: the module will be
 	  called qcom_bam_dmux.
 
+config QCOM_BAM_DMUX_RMNET_COMPAT
+	bool "BAM-DMUX network devices as the rmnet of the vendor kernels"
+	depends on QCOM_BAM_DMUX
+	help
+	  Name the network devices rmnet0... as the vendor kernels do, and
+	  take the private ioctls of their rmnet driver (link protocol, QoS
+	  header, open and close). The network manager of the vendor user
+	  space (netmgrd) brings a data call up through these.
+
+	  Say N unless the user space is that of a vendor.
+
 config RPMSG_WWAN_CTRL
 	tristate "RPMSG WWAN control driver"
 	depends on RPMSG
