@@ -11,6 +11,7 @@
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/reset/qcom,gcc-msm8974.h>
 #include <dt-bindings/reset/qcom,mmcc-msm8974.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	#address-cells = <1>;
@@ -45,6 +46,8 @@
 			reg = <0>;
 			next-level-cache = <&l2>;
 			qcom,acc = <&acc0>;
+			clocks = <&kraitcc 0>;
+			#cooling-cells = <2>;
 			qcom,saw = <&saw0>;
 			cpu-idle-states = <&cpu_spc>;
 		};
@@ -56,6 +59,8 @@
 			reg = <1>;
 			next-level-cache = <&l2>;
 			qcom,acc = <&acc1>;
+			clocks = <&kraitcc 1>;
+			#cooling-cells = <2>;
 			qcom,saw = <&saw1>;
 			cpu-idle-states = <&cpu_spc>;
 		};
@@ -67,6 +72,8 @@
 			reg = <2>;
 			next-level-cache = <&l2>;
 			qcom,acc = <&acc2>;
+			clocks = <&kraitcc 2>;
+			#cooling-cells = <2>;
 			qcom,saw = <&saw2>;
 			cpu-idle-states = <&cpu_spc>;
 		};
@@ -78,6 +85,8 @@
 			reg = <3>;
 			next-level-cache = <&l2>;
 			qcom,acc = <&acc3>;
+			clocks = <&kraitcc 3>;
+			#cooling-cells = <2>;
 			qcom,saw = <&saw3>;
 			cpu-idle-states = <&cpu_spc>;
 		};
@@ -111,6 +120,15 @@
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x0>;
+	};
+
+	kraitcc: clock-controller {
+		compatible = "qcom,krait-cc-v2";
+		#clock-cells = <1>;
+		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>,
+			 <&hfpll_l2>, <&gcc GPLL0_VOTE>;
+		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3",
+			      "hfpll_l2", "gpll0_vote";
 	};
 
 	pmu {
@@ -457,6 +475,15 @@
 			};
 		};
 
+		hfpll_l2: clock-controller@f9016000 {
+			compatible = "qcom,msm8974-hfpll";
+			reg = <0xf9016000 0x30>;
+			#clock-cells = <0>;
+			clocks = <&xo_board>;
+			clock-names = "xo";
+			clock-output-names = "hfpll_l2";
+		};
+
 		acc0: power-manager@f9088000 {
 			compatible = "qcom,kpss-acc-v2";
 			reg = <0xf9088000 0x1000>, <0xf9008000 0x1000>;
@@ -465,6 +492,15 @@
 		saw0: power-manager@f9089000 {
 			compatible = "qcom,msm8974-saw2-v2.1-cpu", "qcom,saw2";
 			reg = <0xf9089000 0x1000>, <0xf9009000 0x1000>;
+		};
+
+		hfpll0: clock-controller@f908a000 {
+			compatible = "qcom,msm8974-hfpll";
+			reg = <0xf908a000 0x30>;
+			#clock-cells = <0>;
+			clocks = <&xo_board>;
+			clock-names = "xo";
+			clock-output-names = "hfpll0";
 		};
 
 		acc1: power-manager@f9098000 {
@@ -477,6 +513,15 @@
 			reg = <0xf9099000 0x1000>, <0xf9009000 0x1000>;
 		};
 
+		hfpll1: clock-controller@f909a000 {
+			compatible = "qcom,msm8974-hfpll";
+			reg = <0xf909a000 0x30>;
+			#clock-cells = <0>;
+			clocks = <&xo_board>;
+			clock-names = "xo";
+			clock-output-names = "hfpll1";
+		};
+
 		acc2: power-manager@f90a8000 {
 			compatible = "qcom,kpss-acc-v2";
 			reg = <0xf90a8000 0x1000>, <0xf9008000 0x1000>;
@@ -487,6 +532,15 @@
 			reg = <0xf90a9000 0x1000>, <0xf9009000 0x1000>;
 		};
 
+		hfpll2: clock-controller@f90aa000 {
+			compatible = "qcom,msm8974-hfpll";
+			reg = <0xf90aa000 0x30>;
+			#clock-cells = <0>;
+			clocks = <&xo_board>;
+			clock-names = "xo";
+			clock-output-names = "hfpll2";
+		};
+
 		acc3: power-manager@f90b8000 {
 			compatible = "qcom,kpss-acc-v2";
 			reg = <0xf90b8000 0x1000>, <0xf9008000 0x1000>;
@@ -495,6 +549,15 @@
 		saw3: power-manager@f90b9000 {
 			compatible = "qcom,msm8974-saw2-v2.1-cpu", "qcom,saw2";
 			reg = <0xf90b9000 0x1000>, <0xf9009000 0x1000>;
+		};
+
+		hfpll3: clock-controller@f90ba000 {
+			compatible = "qcom,msm8974-hfpll";
+			reg = <0xf90ba000 0x30>;
+			#clock-cells = <0>;
+			clocks = <&xo_board>;
+			clock-names = "xo";
+			clock-output-names = "hfpll3";
 		};
 
 		sdhc_1: mmc@f9824900 {
@@ -1262,6 +1325,11 @@
 			reg = <0xfc4bc000 0x2100>;
 			#address-cells = <1>;
 			#size-cells = <1>;
+
+			/* Speed bin and PVS (voltage) bin of the Krait cores */
+			speedbin_efuse: speedbin@b0 {
+				reg = <0xb0 0x8>;
+			};
 
 			tsens_base1: base1@d0 {
 				reg = <0xd0 0x1>;
@@ -2410,6 +2478,13 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu1-thermal {
@@ -2428,6 +2503,13 @@
 					temperature = <110000>;
 					hysteresis = <2000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert1>;
+					cooling-device = <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2450,6 +2532,13 @@
 					type = "critical";
 				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert2>;
+					cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		cpu3-thermal {
@@ -2468,6 +2557,13 @@
 					temperature = <110000>;
 					hysteresis = <2000>;
 					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&cpu_alert3>;
+					cooling-device = <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
