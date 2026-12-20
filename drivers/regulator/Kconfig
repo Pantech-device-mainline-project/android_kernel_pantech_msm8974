@@ -1207,6 +1207,15 @@ config REGULATOR_QCOM_SMD_RPM
 	  Qualcomm RPM as a module. The module will be named
 	  "qcom_smd-regulator".
 
+config REGULATOR_QCOM_PM8941_CHG_BOOST
+	tristate "Qualcomm PM8941 charger boost regulator driver"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	depends on OF
+	select REGMAP
+	help
+	  The 5 V boost in the charger of the Qualcomm PM8941, the supply of
+	  its flash LEDs.
+
 config REGULATOR_QCOM_SPMI
 	tristate "Qualcomm SPMI regulator driver"
 	depends on SPMI || COMPILE_TEST
