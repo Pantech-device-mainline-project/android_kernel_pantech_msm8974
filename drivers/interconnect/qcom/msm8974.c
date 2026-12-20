@@ -649,6 +649,14 @@ static struct qcom_icc_node mas_mdp_port0 = {
 	.name = "mas_mdp_port0",
 	.id = MSM8974_MNOC_MAS_MDP_PORT0,
 	.buswidth = 16,
+	/*
+	 * The display driver asks for all that the MDP could ever need
+	 * (6.4 GB/s), which is the 400 MHz of the bus clock that want a
+	 * higher voltage of the digital rail than anybody votes for here.
+	 * Three full HD layers at 60 Hz are 1.5 GB/s: with this the request
+	 * comes down to the 291.75 MHz that the nominal voltage allows.
+	 */
+	.ib_coeff = 140,
 	.mas_rpm_id = 8,
 	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(mas_mdp_port0_links),
@@ -701,6 +709,8 @@ static struct qcom_icc_node mnoc_to_bimc = {
 	.name = "mnoc_to_bimc",
 	.id = MSM8974_MNOC_TO_BIMC,
 	.buswidth = 16,
+	/* What the MDP asks for comes through here: see mas_mdp_port0 */
+	.ib_coeff = 140,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = 16,
 	.num_links = ARRAY_SIZE(mnoc_to_bimc_links),
