@@ -211,6 +211,13 @@ struct wcn36xx_chan_survey {
 	u8	snr;
 };
 
+/* Where the firmware is with the TX rings while in BMPS */
+enum wcn36xx_tx_fw_state {
+	WCN36XX_TX_FW_ASLEEP,	/* nothing pending, it may sleep */
+	WCN36XX_TX_FW_KICKED,	/* woken up through SMSM, not heard back yet */
+	WCN36XX_TX_FW_AWAKE,	/* it completed frames and still has some */
+};
+
 struct wcn36xx {
 	struct ieee80211_hw	*hw;
 	struct device		*dev;
@@ -246,6 +253,10 @@ struct wcn36xx {
 
 	struct qcom_smem_state  *tx_enable_state;
 	unsigned		tx_enable_state_bit;
+	spinlock_t		tx_kick_lock;	/* protects the next three fields */
+	bool			tx_kick;
+	bool			tx_ps;
+	enum wcn36xx_tx_fw_state tx_fw;
 	struct qcom_smem_state	*tx_rings_empty_state;
 	unsigned		tx_rings_empty_state_bit;
 

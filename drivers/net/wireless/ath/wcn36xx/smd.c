@@ -2175,6 +2175,7 @@ int wcn36xx_smd_enter_bmps(struct wcn36xx *wcn, struct ieee80211_vif *vif)
 
 	msg_body.bss_index = vif_priv->bss_index;
 	msg_body.tbtt = vif->bss_conf.sync_tsf;
+	msg_body.dtim_count = vif->bss_conf.sync_dtim_count;
 	msg_body.dtim_period = vif_priv->dtim_period;
 
 	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
