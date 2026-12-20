@@ -426,9 +426,40 @@ static bool mdp5_crtc_get_scanout_position(struct drm_crtc *crtc,
 					   const struct drm_display_mode *mode)
 {
 	unsigned int pipe = crtc->index;
+	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
 	struct drm_encoder *encoder;
 	int line, vsw, vbp, vactive_start, vactive_end, vfp_end;
 
+	/*
+	 * Command mode: the interface has no timing engine and its line
+	 * counter only follows the transfers, which made the vblank times
+	 * jump by milliseconds. Count from the TE instead, with the tear
+	 * check counter of the ping-pong (reset to VSYNC_INIT_VAL at the TE,
+	 * wrapping at SYNC_CONFIG_HEIGHT, one per line): the frame starts at
+	 * the TE.
+	 */
+	if (mdp5_cstate->cmd_mode) {
+		struct mdp5_kms *mdp5_kms = get_kms(crtc);
+		int pp = mdp5_cstate->pipeline.mixer->pp;
+		u32 init, height, cnt;
+
+		init = mdp5_read(mdp5_kms, REG_MDP5_PP_VSYNC_INIT_VAL(pp)) & 0xffff;
+		height = mdp5_read(mdp5_kms, REG_MDP5_PP_SYNC_CONFIG_HEIGHT(pp)) & 0xffff;
+		if (height < init)
+			return false;
+
+		if (stime)
+			*stime = ktime_get();
+		cnt = mdp5_read(mdp5_kms, REG_MDP5_PP_INT_COUNT_VAL(pp)) &
+			MDP5_PP_INT_COUNT_VAL_LINE_COUNT__MASK;
+		if (etime)
+			*etime = ktime_get();
+
+		*vpos = cnt >= init ? cnt - init : cnt + height - init;
+		*hpos = 0;
+
+		return true;
+	}
 
 	encoder = get_encoder_from_crtc(crtc);
 	if (!encoder) {
