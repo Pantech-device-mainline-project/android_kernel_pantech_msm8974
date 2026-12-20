@@ -557,6 +557,28 @@ static void wcn36xx_change_ps(struct wcn36xx *wcn, bool enable)
 	}
 }
 
+/*
+ * Where the firmware takes power save over (see wcn36xx_init_ieee80211()), it
+ * stays in BMPS for as long as an associated station allows power save, and
+ * watches the beacons itself: mac80211 no longer turns power save off and on
+ * around each frame sent.
+ */
+static void wcn36xx_update_bmps(struct wcn36xx *wcn, struct ieee80211_vif *vif)
+{
+	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+	bool want, in = vif_priv->pw_state == WCN36XX_BMPS;
+
+	if (!ieee80211_hw_check(wcn->hw, SUPPORTS_DYNAMIC_PS))
+		return;
+
+	want = vif->type == NL80211_IFTYPE_STATION && vif->cfg.ps &&
+	       vif->cfg.assoc && vif_priv->sta_assoc && !wcn->sw_scan;
+	if (want && !in)
+		wcn36xx_pmc_enter_bmps_state(wcn, vif);
+	else if (!want && in)
+		wcn36xx_pmc_exit_bmps_state(wcn, vif);
+}
+
 static void wcn36xx_change_opchannel(struct wcn36xx *wcn, int ch)
 {
 	struct ieee80211_vif *vif = NULL;
@@ -647,7 +669,9 @@ static int wcn36xx_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 		}
 	}
 
-	if (changed & IEEE80211_CONF_CHANGE_PS)
+	/* With the firmware on power save, so does a suspend: see wcn36xx_update_bmps() */
+	if ((changed & IEEE80211_CONF_CHANGE_PS) &&
+	    !ieee80211_hw_check(hw, SUPPORTS_DYNAMIC_PS))
 		wcn36xx_change_ps(wcn, hw->conf.flags & IEEE80211_CONF_PS);
 
 	if (changed & IEEE80211_CONF_CHANGE_IDLE) {
@@ -944,7 +968,11 @@ static void wcn36xx_sw_scan_start(struct ieee80211_hw *hw,
 
 	wcn36xx_dbg(WCN36XX_DBG_MAC, "sw_scan_start");
 
+	mutex_lock(&wcn->conf_mutex);
 	wcn->sw_scan = true;
+	wcn36xx_update_bmps(wcn, vif);
+	mutex_unlock(&wcn->conf_mutex);
+
 	wcn->sw_scan_vif = vif;
 	wcn->sw_scan_channel = 0;
 	if (vif_priv->sta_assoc)
@@ -967,8 +995,12 @@ static void wcn36xx_sw_scan_complete(struct ieee80211_hw *hw,
 		wcn36xx_smd_finish_scan(wcn, HAL_SYS_MODE_SCAN,
 					wcn->sw_scan_vif);
 	}
-	wcn->sw_scan = false;
 	wcn->sw_scan_opchannel = 0;
+
+	mutex_lock(&wcn->conf_mutex);
+	wcn->sw_scan = false;
+	wcn36xx_update_bmps(wcn, vif);
+	mutex_unlock(&wcn->conf_mutex);
 }
 
 static void wcn36xx_update_allowed_rates(struct ieee80211_sta *sta,
@@ -1069,6 +1101,10 @@ static void wcn36xx_bss_info_changed(struct ieee80211_hw *hw,
 		    vif, changed);
 
 	mutex_lock(&wcn->conf_mutex);
+
+	/* Out of BMPS before the association goes, into it once it is set up */
+	if (changed & (BSS_CHANGED_PS | BSS_CHANGED_ASSOC))
+		wcn36xx_update_bmps(wcn, vif);
 
 	if (changed & BSS_CHANGED_BEACON_INFO) {
 		wcn36xx_dbg(WCN36XX_DBG_MAC,
@@ -1218,8 +1254,12 @@ static void wcn36xx_bss_info_changed(struct ieee80211_hw *hw,
 						WCN36XX_HAL_LINK_IDLE_STATE);
 		}
 	}
-out:
 
+	/* BMPS is refused before the first beacon: try again on the next */
+	if (changed & (BSS_CHANGED_PS | BSS_CHANGED_ASSOC |
+		       BSS_CHANGED_BEACON_INFO))
+		wcn36xx_update_bmps(wcn, vif);
+out:
 	mutex_unlock(&wcn->conf_mutex);
 }
 
@@ -1767,7 +1807,19 @@ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
 	wcn->hw->wiphy->wowlan = &wowlan_support;
 #endif
 
-	wcn->hw->max_listen_interval = 200;
+	/*
+	 * A WCN3680 transmits in BMPS, and mac80211 leaving power save for
+	 * each frame sent had the host watch the beacons the firmware filters
+	 * out, and lose them: leave power save to the firmware, see
+	 * wcn36xx_update_bmps(). A listen interval of 1 has the access point
+	 * keep nothing past a beacon.
+	 */
+	if (wcn->rf_id == RF_IRIS_WCN3680) {
+		ieee80211_hw_set(wcn->hw, SUPPORTS_DYNAMIC_PS);
+		wcn->hw->max_listen_interval = 1;
+	} else {
+		wcn->hw->max_listen_interval = 200;
+	}
 
 	wcn->hw->queues = 4;
 

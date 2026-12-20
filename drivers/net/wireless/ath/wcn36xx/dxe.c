@@ -142,6 +142,10 @@ int wcn36xx_dxe_alloc_ctl_blks(struct wcn36xx *wcn)
 		goto out_err;
 
 	/* Initialize SMSM state  Clear TX Enable RING EMPTY STATE */
+	spin_lock_init(&wcn->tx_kick_lock);
+	wcn->tx_kick = false;
+	wcn->tx_ps = false;
+	wcn->tx_fw = WCN36XX_TX_FW_ASLEEP;
 	ret = qcom_smem_state_update_bits(wcn->tx_enable_state,
 					  WCN36XX_SMSM_WLAN_TX_ENABLE |
 					  WCN36XX_SMSM_WLAN_TX_RINGS_EMPTY,
@@ -397,6 +401,64 @@ static void wcn36xx_dxe_tx_timer(struct timer_list *t)
 	ieee80211_wake_queues(wcn->hw);
 }
 
+/*
+ * As the downstream driver does: TX_ENABLE is taken on its edges, and
+ * TX_RINGS_EMPTY set tells the firmware in BMPS that the rings hold frames.
+ * Called under tx_kick_lock.
+ */
+static void wcn36xx_dxe_notify_smsm(struct wcn36xx *wcn, bool kick, bool empty)
+{
+	u32 mask = WCN36XX_SMSM_WLAN_TX_RINGS_EMPTY;
+	u32 val = empty ? 0 : WCN36XX_SMSM_WLAN_TX_RINGS_EMPTY;
+
+	if (kick) {
+		wcn->tx_kick = !wcn->tx_kick;
+		mask |= WCN36XX_SMSM_WLAN_TX_ENABLE;
+		if (wcn->tx_kick)
+			val |= WCN36XX_SMSM_WLAN_TX_ENABLE;
+	}
+	qcom_smem_state_update_bits(wcn->tx_enable_state, mask, val);
+}
+
+static bool _wcn36xx_dxe_tx_channel_is_empty(struct wcn36xx_dxe_ch *ch);
+
+void wcn36xx_dxe_set_ps(struct wcn36xx *wcn, bool ps)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&wcn->tx_kick_lock, flags);
+	wcn->tx_ps = ps;
+	wcn->tx_fw = WCN36XX_TX_FW_ASLEEP;
+	if (!ps)
+		wcn36xx_dxe_notify_smsm(wcn, false, true);
+	spin_unlock_irqrestore(&wcn->tx_kick_lock, flags);
+}
+
+/*
+ * The firmware completed frames in BMPS. Once the rings are empty it may
+ * sleep again; else it is awake, so have it serve the frames queued since
+ * the kick, and let the new ones go through the registers.
+ */
+static void wcn36xx_dxe_tx_ps_complete(struct wcn36xx *wcn)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&wcn->tx_kick_lock, flags);
+	if (!wcn->tx_ps)
+		goto unlock;
+
+	if (_wcn36xx_dxe_tx_channel_is_empty(&wcn->dxe_tx_l_ch) &&
+	    _wcn36xx_dxe_tx_channel_is_empty(&wcn->dxe_tx_h_ch)) {
+		wcn->tx_fw = WCN36XX_TX_FW_ASLEEP;
+		wcn36xx_dxe_notify_smsm(wcn, false, true);
+	} else if (wcn->tx_fw != WCN36XX_TX_FW_AWAKE) {
+		wcn->tx_fw = WCN36XX_TX_FW_AWAKE;
+		wcn36xx_dxe_notify_smsm(wcn, true, false);
+	}
+unlock:
+	spin_unlock_irqrestore(&wcn->tx_kick_lock, flags);
+}
+
 static void reap_tx_dxes(struct wcn36xx *wcn, struct wcn36xx_dxe_ch *ch)
 {
 	struct wcn36xx_dxe_ctl *ctl;
@@ -535,6 +597,9 @@ static irqreturn_t wcn36xx_irq_tx_complete(int irq, void *dev)
 			reap_tx_dxes(wcn, &wcn->dxe_tx_l_ch);
 		}
 	}
+
+	if (READ_ONCE(wcn->tx_ps))
+		wcn36xx_dxe_tx_ps_complete(wcn);
 
 	return IRQ_HANDLED;
 }
@@ -826,14 +891,21 @@ int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
 	desc_bd->ctrl = ch->ctrl_bd;
 
 	/*
-	 * When connected and trying to send data frame chip can be in sleep
-	 * mode and writing to the register will not wake up the chip. Instead
-	 * notify chip about new frame through SMSM bus.
+	 * In BMPS the chip can sleep, and writing to the register will not
+	 * wake it up, for the frames of either ring. Instead wake it through
+	 * SMSM, once the ring lock is dropped. Kick it only once: the firmware
+	 * looks at the level of the bit, so a second toggle before it woke
+	 * would undo the first, and the frames would wait for its next wake.
 	 */
-	if (is_low &&  vif_priv->pw_state == WCN36XX_BMPS) {
-		qcom_smem_state_update_bits(wcn->tx_rings_empty_state,
-					    WCN36XX_SMSM_WLAN_TX_ENABLE,
-					    WCN36XX_SMSM_WLAN_TX_ENABLE);
+	spin_unlock_irqrestore(&ch->lock, flags);
+
+	spin_lock_irqsave(&wcn->tx_kick_lock, flags);
+	if (wcn->tx_ps && wcn->tx_fw != WCN36XX_TX_FW_AWAKE) {
+		if (wcn->tx_fw == WCN36XX_TX_FW_ASLEEP) {
+			wcn->tx_fw = WCN36XX_TX_FW_KICKED;
+			wcn36xx_dxe_notify_smsm(wcn, false, true);
+			wcn36xx_dxe_notify_smsm(wcn, true, false);
+		}
 	} else {
 		/* indicate End Of Packet and generate interrupt on descriptor
 		 * done.
@@ -841,8 +913,9 @@ int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
 		wcn36xx_dxe_write_register(wcn,
 			ch->reg_ctrl, ch->def_ctrl);
 	}
+	spin_unlock_irqrestore(&wcn->tx_kick_lock, flags);
+	return 0;
 
-	ret = 0;
 unlock:
 	spin_unlock_irqrestore(&ch->lock, flags);
 	return ret;
