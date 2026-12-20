@@ -1152,6 +1152,7 @@ static int wcn36xx_smd_add_sta_self_rsp(struct wcn36xx *wcn,
 		    rsp->status, rsp->self_sta_index, rsp->dpu_index);
 
 	vif_priv->self_sta_index = rsp->self_sta_index;
+	vif_priv->self_sta_valid = true;
 	vif_priv->self_dpu_desc_index = rsp->dpu_index;
 
 	return 0;
@@ -1809,6 +1810,8 @@ static int wcn36xx_smd_config_bss_rsp(struct wcn36xx *wcn,
 		    params->tx_mgmt_power, params->ucast_dpu_signature);
 
 	vif_priv->bss_index = params->bss_index;
+	vif_priv->self_sta_in_bss =
+		params->bss_sta_index == vif_priv->self_sta_index;
 
 	if (sta) {
 		struct wcn36xx_sta *sta_priv = wcn36xx_sta_to_priv(sta);
@@ -1882,6 +1885,11 @@ int wcn36xx_smd_delete_bss(struct wcn36xx *wcn, struct ieee80211_vif *vif)
 	}
 
 	vif_priv->bss_index = WCN36XX_HAL_BSS_INVALID_IDX;
+	if (vif_priv->self_sta_in_bss) {
+		/* the BSS took its STA, which was our self STA, with it */
+		vif_priv->self_sta_in_bss = false;
+		vif_priv->self_sta_valid = false;
+	}
 out:
 	mutex_unlock(&wcn->hal_mutex);
 	return ret;
