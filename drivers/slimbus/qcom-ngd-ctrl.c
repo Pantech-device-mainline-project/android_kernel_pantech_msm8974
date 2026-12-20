@@ -169,6 +169,7 @@ struct qcom_slim_ngd_ctrl {
 	spinlock_t tx_buf_lock;
 	struct mutex tx_lock;
 	struct mutex ssr_lock;
+	bool up;
 	struct notifier_block nb;
 	void *notifier;
 	struct pdr_handle *pdr;
@@ -1027,7 +1028,12 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 		if (txn.msg->num_bytes == 0) {
 			int exp = 0, coef = 0;
 
-			wbuf[txn.msg->num_bytes++] = sdev->laddr;
+			/*
+			 * The client number is the 5 low bits of the address,
+			 * the data format of the channel goes above it
+			 */
+			wbuf[txn.msg->num_bytes++] = port->ch.data_fmt << 5 |
+						     (sdev->laddr & 0x1f);
 			wbuf[txn.msg->num_bytes] = rt->bps >> 2 |
 						   (port->ch.aux_fmt << 6);
 
@@ -1462,7 +1468,14 @@ static int qcom_slim_ngd_qmi_new_server(struct qmi_handle *hdl,
 	qmi->svc_info.sq_node = service->node;
 	qmi->svc_info.sq_port = service->port;
 
-	complete(&ctrl->qmi_up);
+	complete_all(&ctrl->qmi_up);
+
+	/*
+	 * The remote may have come up before this driver, so the power up
+	 * notification of its SSR is long gone: bring the controller up
+	 * once the service of the remote is there.
+	 */
+	schedule_work(&ctrl->ngd_up_work);
 
 	return 0;
 }
@@ -1532,7 +1545,9 @@ static void qcom_slim_ngd_down(struct qcom_slim_ngd_ctrl *ctrl)
 	mutex_lock(&ctrl->ssr_lock);
 	device_for_each_child(ctrl->ctrl.dev, NULL,
 			      qcom_slim_ngd_update_device_status);
-	qcom_slim_ngd_enable(ctrl, false);
+	if (ctrl->up)
+		qcom_slim_ngd_enable(ctrl, false);
+	ctrl->up = false;
 	mutex_unlock(&ctrl->ssr_lock);
 }
 
@@ -1550,7 +1565,9 @@ static void qcom_slim_ngd_up_worker(struct work_struct *work)
 	}
 
 	mutex_lock(&ctrl->ssr_lock);
-	qcom_slim_ngd_enable(ctrl, true);
+	/* Both the SSR and the QMI service may report the remote up */
+	if (!ctrl->up)
+		ctrl->up = !qcom_slim_ngd_enable(ctrl, true);
 	mutex_unlock(&ctrl->ssr_lock);
 }
 
