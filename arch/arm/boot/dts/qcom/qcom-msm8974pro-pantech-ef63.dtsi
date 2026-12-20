@@ -113,6 +113,47 @@
 		regulator-max-microvolt = <3600000>;
 		regulator-always-on;
 	};
+
+	/* Touch AVDD and DVDD switches, vendor GPIO_TOUCH_AVDD/DVDD */
+	vreg_touch_avdd: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-avdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&touch_avdd_en_default>;
+		pinctrl-names = "default";
+	};
+
+	vreg_touch_dvdd: regulator-touch-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-dvdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&touch_dvdd_en_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&blsp1_i2c2 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "st,stmfts-legacy";
+		reg = <0x49>;
+		interrupts-extended = <&tlmm 61 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&touch_int_default>;
+		pinctrl-names = "default";
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <1920>;
+		avdd-supply = <&vreg_touch_avdd>;
+		vdd-supply = <&vreg_touch_dvdd>;
+		panel = <&panel>;
+	};
 };
 
 &blsp2_uart4 {
@@ -533,6 +574,27 @@
 			drive-strength = <10>;
 			bias-pull-up;
 		};
+	};
+
+	touch_avdd_en_default: touch-avdd-en-state {
+		pins = "gpio94";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	touch_dvdd_en_default: touch-dvdd-en-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	touch_int_default: touch-int-state {
+		pins = "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	sdc2_cd_default: sdc2-cd-default-state {
