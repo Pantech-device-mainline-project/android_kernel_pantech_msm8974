@@ -238,6 +238,7 @@ struct wcn36xx {
 	/* IRQs */
 	int			tx_irq;
 	int			rx_irq;
+	bool			rx_wake_armed;
 	void __iomem		*ccu_base;
 	void __iomem		*dxe_base;
 
