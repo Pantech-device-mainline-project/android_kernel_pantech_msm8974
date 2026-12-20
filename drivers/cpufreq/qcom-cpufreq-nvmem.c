@@ -32,6 +32,8 @@
 
 #include <dt-bindings/arm/qcom,ids.h>
 
+#include "cpufreq-dt.h"
+
 enum ipq806x_versions {
 	IPQ8062_VERSION = 0,
 	IPQ8064_VERSION,
@@ -54,6 +56,8 @@ struct qcom_cpufreq_match_data {
 			   struct qcom_cpufreq_drv *drv);
 	const char **pd_names;
 	unsigned int num_pd_names;
+	/* Krait: the HFPLL of a power collapsed CPU must not be touched */
+	bool dvfs_on_own_cpu;
 };
 
 struct qcom_cpufreq_drv_cpu {
@@ -445,6 +449,7 @@ static const struct qcom_cpufreq_match_data match_data_kryo = {
 
 static const struct qcom_cpufreq_match_data match_data_krait = {
 	.get_version = qcom_cpufreq_krait_name_version,
+	.dvfs_on_own_cpu = true,
 };
 
 static const struct qcom_cpufreq_match_data match_data_msm8909 = {
@@ -574,8 +579,15 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 		}
 	}
 
-	cpufreq_dt_pdev = platform_device_register_simple("cpufreq-dt", -1,
-							  NULL, 0);
+	if (drv->data->dvfs_on_own_cpu) {
+		struct cpufreq_dt_platform_data pdata = { .dvfs_on_own_cpu = true };
+
+		cpufreq_dt_pdev = platform_device_register_data(NULL, "cpufreq-dt", -1,
+								&pdata, sizeof(pdata));
+	} else {
+		cpufreq_dt_pdev = platform_device_register_simple("cpufreq-dt", -1,
+								  NULL, 0);
+	}
 	if (!IS_ERR(cpufreq_dt_pdev)) {
 		platform_set_drvdata(pdev, drv);
 		return 0;

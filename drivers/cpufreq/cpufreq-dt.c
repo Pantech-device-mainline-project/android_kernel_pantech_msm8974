@@ -20,7 +20,9 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/sched.h>
 #include <linux/thermal.h>
+#include <linux/workqueue.h>
 
 #include "cpufreq-dt.h"
 
@@ -35,6 +37,7 @@ struct private_data {
 };
 
 static LIST_HEAD(priv_list);
+static bool dvfs_on_own_cpu;
 
 static struct private_data *cpufreq_dt_find_data(int cpu)
 {
@@ -48,12 +51,30 @@ static struct private_data *cpufreq_dt_find_data(int cpu)
 	return NULL;
 }
 
+struct set_rate_arg {
+	struct device *dev;
+	unsigned long rate;
+};
+
+static long set_rate_fn(void *data)
+{
+	struct set_rate_arg *arg = data;
+
+	return dev_pm_opp_set_rate(arg->dev, arg->rate);
+}
+
 static int set_target(struct cpufreq_policy *policy, unsigned int index)
 {
 	struct private_data *priv = policy->driver_data;
 	unsigned long freq = policy->freq_table[index].frequency;
+	struct set_rate_arg arg = { priv->cpu_dev, freq * 1000 };
 
-	return dev_pm_opp_set_rate(priv->cpu_dev, freq * 1000);
+	/* the governor thread is bound to the CPU; others go there to change it */
+	if (dvfs_on_own_cpu && !(current->nr_cpus_allowed == 1 &&
+				 cpumask_test_cpu(policy->cpu, current->cpus_ptr)))
+		return work_on_cpu(policy->cpu, set_rate_fn, &arg);
+
+	return set_rate_fn(&arg);
 }
 
 /*
@@ -112,7 +133,7 @@ static int cpufreq_init(struct cpufreq_policy *policy)
 	policy->freq_table = priv->freq_table;
 	policy->suspend_freq = dev_pm_opp_get_suspend_opp_freq(cpu_dev) / 1000;
 	policy->cpuinfo.transition_latency = transition_latency;
-	policy->dvfs_possible_from_any_cpu = true;
+	policy->dvfs_possible_from_any_cpu = !dvfs_on_own_cpu;
 
 	return 0;
 }
@@ -293,6 +314,7 @@ static int dt_cpufreq_probe(struct platform_device *pdev)
 		if (data->have_governor_per_policy)
 			dt_cpufreq_driver.flags |= CPUFREQ_HAVE_GOVERNOR_PER_POLICY;
 
+		dvfs_on_own_cpu = data->dvfs_on_own_cpu;
 		dt_cpufreq_driver.resume = data->resume;
 		if (data->suspend)
 			dt_cpufreq_driver.suspend = data->suspend;
