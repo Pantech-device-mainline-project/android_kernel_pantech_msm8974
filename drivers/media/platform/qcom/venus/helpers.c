@@ -495,6 +495,42 @@ void venus_helper_get_ts_metadata(struct venus_inst *inst, u64 timestamp_us,
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_ts_metadata);
 
+/*
+ * The HFI 1xx firmware treats a buffer holding only SPS or PPS as a frame
+ * and dies with Err_Fatal in vbuffer.c, unless it is flagged as codec config
+ * like the downstream driver did from OMX. V4L2 has no such flag, so mark
+ * H.264 buffers that carry no slice NAL ourselves.
+ */
+static bool h264_is_codec_config(struct vb2_buffer *vb, u32 offset, u32 len)
+{
+	const u8 *p = vb2_plane_vaddr(vb, 0);
+	unsigned int zeros = 0;
+	bool header = false;
+	u32 i;
+
+	if (!p || !len || offset >= vb2_plane_size(vb, 0) ||
+	    len > vb2_plane_size(vb, 0) - offset)
+		return false;
+
+	p += offset;
+	for (i = 0; i + 1 < len; i++) {
+		if (!p[i]) {
+			zeros++;
+			continue;
+		}
+		if (p[i] == 1 && zeros >= 2) {
+			u8 type = p[i + 1] & 0x1f;
+
+			if (type >= 1 && type <= 5)
+				return false;
+			header = true;
+		}
+		zeros = 0;
+	}
+
+	return header;
+}
+
 static int
 session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
@@ -518,6 +554,12 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 
 		if (vbuf->flags & V4L2_BUF_FLAG_LAST || !fdata.filled_len)
 			fdata.flags |= HFI_BUFFERFLAG_EOS;
+
+		if (inst->session_type == VIDC_SESSION_TYPE_DEC &&
+		    IS_V1(inst->core) &&
+		    inst->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
+		    h264_is_codec_config(vb, fdata.offset, fdata.filled_len))
+			fdata.flags |= HFI_BUFFERFLAG_CODECCONFIG;
 
 		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
 			put_ts_metadata(inst, vbuf);
