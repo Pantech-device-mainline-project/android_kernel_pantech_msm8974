@@ -5,6 +5,7 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/list.h>
+#include <linux/of.h>
 #include <linux/slimbus.h>
 #include <uapi/sound/asound.h>
 #include "slimbus.h"
@@ -154,6 +155,13 @@ static int slim_disconnect_port(struct slim_stream_runtime *stream,
 	wbuf[0] = port->id;
 	port->ch.state = SLIM_CH_STATE_DISCONNECTED;
 	port->state = SLIM_PORT_DISCONNECTED;
+
+	/*
+	 * The ADSP of MSM8974 closes the ports with the removal of their
+	 * channel, and a later disconnect cuts the next connection instead.
+	 */
+	if (of_machine_is_compatible("qcom,msm8974"))
+		return 0;
 
 	return slim_do_transfer(sdev->ctrl, &txn);
 }
