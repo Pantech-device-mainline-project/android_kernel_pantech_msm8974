@@ -7,6 +7,8 @@
 #include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/clk-provider.h>
@@ -2401,6 +2403,11 @@ static struct gdsc oxili_gdsc = {
 	.cxc_count = 1,
 	.pd = {
 		.name = "oxili",
+		/*
+		 * Switch it together with oxilicx from the start: the GPU does
+		 * not come up again if only that one was off.
+		 */
+		.flags = GENPD_FLAG_NO_STAY_ON,
 	},
 	.pwrsts = PWRSTS_OFF_ON,
 };
@@ -2731,6 +2738,7 @@ static const struct qcom_cc_desc mmcc_msm8974_desc = {
 	.num_resets = ARRAY_SIZE(mmcc_msm8974_resets),
 	.gdscs = mmcc_msm8974_gdscs,
 	.num_gdscs = ARRAY_SIZE(mmcc_msm8974_gdscs),
+	.own_pds = true,
 };
 
 static const struct of_device_id mmcc_msm8974_match_table[] = {
@@ -2751,10 +2759,46 @@ static void msm8226_clock_override(void)
 	cpp_clk_src.freq_tbl = ftbl_camss_vfe_cpp_clk_msm8226;
 }
 
+static void mmcc_msm8974_put_gfx(void *data)
+{
+	pm_genpd_remove_subdomain(data, &oxili_gdsc.pd);
+}
+
+/*
+ * The GPU and its IOMMU run from VDD_GFX behind the oxili GDSC. Tell the RPM
+ * that the rail is in use for as long as the GDSC is on, as downstream, where
+ * it is the parent supply.
+ */
+static int mmcc_msm8974_get_gfx(struct device *dev)
+{
+	struct generic_pm_domain *genpd;
+	struct device *gfx;
+	int ret;
+
+	gfx = dev_pm_domain_attach_by_name(dev, "gfx");
+	if (IS_ERR_OR_NULL(gfx))
+		return PTR_ERR_OR_ZERO(gfx);
+
+	/* the bootloader may have left the GDSC on, the parent has to be too */
+	ret = pm_runtime_resume_and_get(gfx);
+	if (ret < 0)
+		goto detach;
+
+	genpd = pd_to_genpd(gfx->pm_domain);
+	ret = pm_genpd_add_subdomain(genpd, &oxili_gdsc.pd);
+	pm_runtime_put_sync(gfx);
+	if (!ret)
+		ret = devm_add_action_or_reset(dev, mmcc_msm8974_put_gfx, genpd);
+detach:
+	dev_pm_domain_detach(gfx, true);
+	return ret;
+}
+
 static int mmcc_msm8974_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
 	const struct qcom_cc_desc *desc;
+	int ret;
 
 	desc = of_device_get_match_data(&pdev->dev);
 	if (!desc)
@@ -2771,7 +2815,11 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 		msm8226_clock_override();
 	}
 
-	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, desc, regmap);
+	if (ret || desc != &mmcc_msm8974_desc)
+		return ret;
+
+	return mmcc_msm8974_get_gfx(&pdev->dev);
 }
 
 static struct platform_driver mmcc_msm8974_driver = {

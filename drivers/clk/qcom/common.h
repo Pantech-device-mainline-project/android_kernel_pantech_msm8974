@@ -49,6 +49,8 @@ struct qcom_cc_desc {
 	size_t num_icc_hws;
 	unsigned int icc_first_node_id;
 	bool use_rpm;
+	/* the driver attaches the power domains, they are not for all GDSCs */
+	bool own_pds;
 	const struct qcom_cc_driver_data *driver_data;
 };
 
