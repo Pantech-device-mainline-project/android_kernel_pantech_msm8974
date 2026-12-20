@@ -20,6 +20,9 @@ struct mdp5_plane {
 };
 #define to_mdp5_plane(x) container_of(x, struct mdp5_plane, base)
 
+/* What the scaler of a pipe can do without decimation, as the vendor driver */
+#define MDP5_MAX_DOWNSCALE	4
+
 static int mdp5_plane_mode_set(struct drm_plane *plane,
 		struct drm_crtc *crtc, struct drm_framebuffer *fb,
 		struct drm_rect *src, struct drm_rect *dest);
@@ -208,7 +211,7 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
 	}
 
 	min_scale = FRAC_16_16(1, 8);
-	max_scale = FRAC_16_16(8, 1);
+	max_scale = FRAC_16_16(MDP5_MAX_DOWNSCALE, 1);
 
 	ret = drm_atomic_helper_check_plane_state(state, crtc_state,
 						  min_scale, max_scale,
@@ -410,7 +413,7 @@ static int mdp5_plane_atomic_async_check(struct drm_plane *plane,
 		return -EINVAL;
 
 	min_scale = FRAC_16_16(1, 8);
-	max_scale = FRAC_16_16(8, 1);
+	max_scale = FRAC_16_16(MDP5_MAX_DOWNSCALE, 1);
 
 	ret = drm_atomic_helper_check_plane_state(new_plane_state, crtc_state,
 						  min_scale, max_scale,
@@ -629,34 +632,33 @@ static int calc_scaley_steps(struct drm_plane *plane,
 }
 
 static uint32_t get_scale_config(const struct msm_format *format,
-		uint32_t src, uint32_t dst, bool horz)
+		uint32_t src, uint32_t dst, bool horz, bool vig)
 {
 	const struct drm_format_info *info = drm_format_info(format->pixel_format);
 	bool yuv = MSM_FORMAT_IS_YUV(format);
 	bool scaling = yuv ? true : (src != dst);
-	uint32_t sub;
+	uint32_t sub = 1;
 	uint32_t ya_filter, uv_filter;
 
 	if (!scaling)
 		return 0;
 
-	if (yuv) {
+	if (yuv)
 		sub = horz ? info->hsub : info->vsub;
-		uv_filter = ((src / sub) <= dst) ?
-				   SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
-	}
+	uv_filter = ((src / sub) <= dst) ? SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
 	ya_filter = (src <= dst) ? SCALE_FILTER_BIL : SCALE_FILTER_PCMN;
 
+	/* A VIG pipe filters components 1 and 2 apart: R and B, if not YUV */
 	if (horz)
 		return  MDP5_PIPE_SCALE_CONFIG_SCALEX_EN |
 			MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_0(ya_filter) |
 			MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_3(ya_filter) |
-			COND(yuv, MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_1_2(uv_filter));
+			COND(vig, MDP5_PIPE_SCALE_CONFIG_SCALEX_FILTER_COMP_1_2(uv_filter));
 	else
 		return  MDP5_PIPE_SCALE_CONFIG_SCALEY_EN |
 			MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_0(ya_filter) |
 			MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_3(ya_filter) |
-			COND(yuv, MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_1_2(uv_filter));
+			COND(vig, MDP5_PIPE_SCALE_CONFIG_SCALEY_FILTER_COMP_1_2(uv_filter));
 }
 
 static void calc_pixel_ext(const struct msm_format *format,
@@ -833,6 +835,14 @@ static void mdp5_hwpipe_mode_set(struct mdp5_kms *mdp5_kms,
 				step->x[COMP_1_2]);
 		mdp5_write(mdp5_kms, REG_MDP5_PIPE_SCALE_CR_PHASE_STEP_Y(pipe),
 				step->y[COMP_1_2]);
+		mdp5_write(mdp5_kms, REG_MDP5_PIPE_SCALE_INIT_PHASE_X(pipe), 0);
+		mdp5_write(mdp5_kms, REG_MDP5_PIPE_SCALE_INIT_PHASE_Y(pipe), 0);
+		if (hwpipe->caps & MDP_PIPE_CAP_CSC) {
+			mdp5_write(mdp5_kms,
+				   REG_MDP5_PIPE_SCALE_CR_INIT_PHASE_X(pipe), 0);
+			mdp5_write(mdp5_kms,
+				   REG_MDP5_PIPE_SCALE_CR_INIT_PHASE_Y(pipe), 0);
+		}
 		mdp5_write(mdp5_kms, REG_MDP5_PIPE_DECIMATION(pipe),
 				MDP5_PIPE_DECIMATION_VERT(vdecm) |
 				MDP5_PIPE_DECIMATION_HORZ(hdecm));
@@ -873,6 +883,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	uint32_t src_x, src_y;
 	uint32_t src_w, src_h;
 	uint32_t src_img_w, src_img_h;
+	bool vig = hwpipe->caps & MDP_PIPE_CAP_CSC;
 	int ret;
 
 	nplanes = fb->format->num_planes;
@@ -900,8 +911,12 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	src_w = src_w >> 16;
 	src_h = src_h >> 16;
 
-	src_img_w = min(fb->width, src_w);
-	src_img_h = min(fb->height, src_h);
+	/*
+	 * This is the size of the whole image that src_x/src_y point into, not
+	 * of the cropped part. The fetch hangs if it starts outside the image.
+	 */
+	src_img_w = fb->width;
+	src_img_h = fb->height;
 
 	DBG("%s: FB[%u] %u,%u,%u,%u -> CRTC[%u] %d,%d,%u,%u", plane->name,
 			fb->base.id, src_x, src_y, src_w, src_h,
@@ -916,7 +931,6 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 		 */
 		crtc_w /= 2;
 		src_w /= 2;
-		src_img_w /= 2;
 	}
 
 	ret = calc_scalex_steps(plane, pix_format, src_w, crtc_w, step.x);
@@ -937,8 +951,8 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
 	/* TODO calc hdecm, vdecm */
 
 	/* SCALE is used to both scale and up-sample chroma components */
-	config |= get_scale_config(format, src_w, crtc_w, true);
-	config |= get_scale_config(format, src_h, crtc_h, false);
+	config |= get_scale_config(format, src_w, crtc_w, true, vig);
+	config |= get_scale_config(format, src_h, crtc_h, false, vig);
 	DBG("scale config = %x", config);
 
 	rotation = drm_rotation_simplify(pstate->rotation,
