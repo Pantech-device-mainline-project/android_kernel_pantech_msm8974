@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The panel of the Pantech VEGA Iron 2 (EF63): the Samsung AMS529, a 1080p
+ * AMOLED in command mode on DSI0.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	/* OCTA VDDI and VCI switches, vendor octa-vddi/vci-reg-gpio */
+	vreg_panel_vddi: regulator-panel-vddi {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vddi";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 14 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		pinctrl-0 = <&panel_vddi_en_default>;
+		pinctrl-names = "default";
+	};
+
+	vreg_panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vci";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&tlmm 13 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		pinctrl-0 = <&panel_vci_en_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&mdss {
+	status = "okay";
+};
+
+/* As downstream: the secure MDP context makes TZ set up its page tables */
+&mdp_iommu {
+	ranges = <0 0xfd930000 0x3000>;
+
+	iommu-ctx@1000 {
+		compatible = "qcom,msm-iommu-v1-sec";
+		reg = <0x1000 0x1000>;
+		interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8941_l2>;
+	vddio-supply = <&pm8941_l12>;
+
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "pantech,ef63-ams529";
+		reg = <0>;
+
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+		vddi-supply = <&vreg_panel_vddi>;
+		vci-supply = <&vreg_panel_vci>;
+		iovdd-supply = <&pm8941_l12>;
+
+		pinctrl-0 = <&panel_te_default>, <&panel_reset_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vddio-supply = <&pm8941_l12>;
+
+	status = "okay";
+};
+
+&tlmm {
+	panel_te_default: panel-te-state {
+		pins = "gpio12";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	panel_vci_en_default: panel-vci-en-state {
+		pins = "gpio13";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	panel_vddi_en_default: panel-vddi-en-state {
+		pins = "gpio14";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	panel_reset_default: panel-reset-state {
+		pins = "gpio60";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
