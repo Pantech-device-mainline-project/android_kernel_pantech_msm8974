@@ -185,6 +185,7 @@ struct msm_port {
 	bool			break_detected;
 	struct msm_dma		tx_dma;
 	struct msm_dma		rx_dma;
+	bool			console_clk_off;
 };
 
 static inline struct msm_port *to_msm_port(struct uart_port *up)
@@ -1884,12 +1885,30 @@ static int __maybe_unused msm_serial_suspend(struct device *dev)
 
 	uart_suspend_port(&msm_uart_driver, &port->uart);
 
+	/*
+	 * The console keeps the clocks on from its setup on, for the
+	 * messages that come while the port is closed. None come while it is
+	 * suspended: let the clocks go, which would keep the PLL and the
+	 * crystal oscillator under them running while the system sleeps.
+	 */
+	if (uart_console(&port->uart) && console_suspend_enabled) {
+		clk_disable_unprepare(port->pclk);
+		clk_disable_unprepare(port->clk);
+		port->console_clk_off = true;
+	}
+
 	return 0;
 }
 
 static int __maybe_unused msm_serial_resume(struct device *dev)
 {
 	struct msm_port *port = dev_get_drvdata(dev);
+
+	if (port->console_clk_off) {
+		clk_prepare_enable(port->clk);
+		clk_prepare_enable(port->pclk);
+		port->console_clk_off = false;
+	}
 
 	uart_resume_port(&msm_uart_driver, &port->uart);
 
