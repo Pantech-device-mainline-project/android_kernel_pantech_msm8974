@@ -125,8 +125,13 @@ static void msm_vb2_buf_cleanup(struct vb2_buffer *vb)
 		return;
 	}
 
+	/*
+	 * The core cleans a buffer up whenever it is queued with another user
+	 * pointer, while the others are queued: take only this one off.
+	 */
 	spin_lock_irqsave(&stream->stream_lock, flags);
-	INIT_LIST_HEAD(&stream->queued_list);
+	if (msm_vb2->list.next && !list_empty(&msm_vb2->list))
+		list_del_init(&msm_vb2->list);
 	spin_unlock_irqrestore(&stream->stream_lock, flags);
 }
 

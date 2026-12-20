@@ -25,6 +25,8 @@
 				MSM_ISP_BUFFER_SRC_HAL)
 
 #define ISP_SHARE_BUF_CLIENT 2
+/* the VFE that puts a buffer is not known, as for an enqueued one */
+#define ISP_SHARE_BUF_NO_CLIENT ISP_SHARE_BUF_CLIENT
 
 struct msm_isp_buf_mgr;
 
@@ -63,7 +65,8 @@ struct msm_isp_buffer {
 	int buf_idx;
 	uint32_t bufq_handle;
 	uint32_t frame_id;
-	struct timeval *tv;
+	/* the time of a diverted frame, kept until the frame is enqueued back */
+	struct timeval tv;
 
 	/*Native buffer*/
 	struct list_head list;
@@ -78,6 +81,9 @@ struct msm_isp_buffer {
 	uint8_t buf_get_count;
 	uint8_t buf_put_count;
 	uint8_t buf_reuse_flag;
+	/* when and by which VFE the first half of a shared buffer was done */
+	ktime_t half_done_time;
+	uint8_t half_done_id;
 };
 
 struct msm_isp_bufq {
@@ -94,6 +100,9 @@ struct msm_isp_bufq {
 	/*Share buffer cache queue*/
 	struct list_head share_head;
 	uint8_t buf_client_count;
+	/* a VFE writes the shared buffers a frame before the other */
+	uint8_t hold_back[ISP_SHARE_BUF_CLIENT];
+	uint8_t skew_settle;
 };
 
 struct msm_isp_buf_ops {
@@ -123,10 +132,10 @@ struct msm_isp_buf_ops {
 
 	int (*buf_done) (struct msm_isp_buf_mgr *buf_mgr,
 		uint32_t bufq_handle, uint32_t buf_index,
-		struct timeval *tv, uint32_t frame_id);
+		struct timeval *tv, uint32_t frame_id, uint32_t id);
 	int (*buf_divert) (struct msm_isp_buf_mgr *buf_mgr,
 		uint32_t bufq_handle, uint32_t buf_index,
-		struct timeval *tv, uint32_t frame_id);
+		struct timeval *tv, uint32_t frame_id, uint32_t id);
 	void (*register_ctx) (struct msm_isp_buf_mgr *buf_mgr,
 		struct device **iommu_ctx, int num_iommu_ctx);
 	int (*buf_mgr_init) (struct msm_isp_buf_mgr *buf_mgr,
