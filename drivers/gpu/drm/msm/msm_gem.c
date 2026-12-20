@@ -1098,8 +1098,7 @@ void msm_gem_describe_objects(struct list_head *list, struct seq_file *m)
 }
 #endif
 
-/* don't call directly!  Use drm_gem_object_put() */
-static void msm_gem_free_object(struct drm_gem_object *obj)
+static void free_object(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	struct drm_device *dev = obj->dev;
@@ -1176,6 +1175,47 @@ static void msm_gem_free_object(struct drm_gem_object *obj)
 	kfree(msm_obj);
 }
 
+static void msm_gem_free_work(struct work_struct *work)
+{
+	struct msm_drm_private *priv =
+		container_of(work, struct msm_drm_private, free_work);
+	struct llist_node *list = llist_del_all(&priv->free_list);
+	struct msm_gem_object *msm_obj, *tmp;
+
+	llist_for_each_entry_safe(msm_obj, tmp, list, free_node) {
+		free_object(&msm_obj->base);
+		cond_resched();
+	}
+}
+
+void msm_gem_free_init(struct msm_drm_private *priv)
+{
+	init_llist_head(&priv->free_list);
+	INIT_WORK(&priv->free_work, msm_gem_free_work);
+}
+
+/*
+ * don't call directly!  Use drm_gem_object_put()
+ *
+ * Giving back the pages of a window buffer takes ms, which the compositor
+ * would spend in the middle of a frame when it lets go of the buffers of a
+ * closed window. So leave it to a worker. Until that has removed the object
+ * from the lists, its refcount of 0 has the shrinker skip it.
+ */
+static void msm_gem_free_object(struct drm_gem_object *obj)
+{
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	/* Nobody waits for the worker before and after that */
+	if (!obj->dev->registered) {
+		free_object(obj);
+		return;
+	}
+
+	if (llist_add(&to_msm_bo(obj)->free_node, &priv->free_list))
+		queue_work(system_dfl_wq, &priv->free_work);
+}
+
 static int msm_gem_object_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
@@ -1231,6 +1271,17 @@ int msm_gem_new_handle(struct drm_device *dev, struct drm_file *file,
 
 	if (name)
 		msm_gem_object_set_name(obj, "%s", name);
+
+	/*
+	 * The window buffers are allocated ahead of their use: get their pages
+	 * now, and not in the submit of the first frame. If there are none,
+	 * that tries again.
+	 */
+	if (flags & MSM_BO_SCANOUT) {
+		msm_gem_lock(obj);
+		get_pages(obj);
+		msm_gem_unlock(obj);
+	}
 
 	ret = drm_gem_handle_create(file, obj, handle);
 

@@ -156,6 +156,7 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 			msm_drm_kms_unregister(dev);
 	}
 
+	flush_work(&priv->free_work);
 	msm_gem_shrinker_cleanup(ddev);
 
 	msm_rd_debugfs_cleanup(priv);
@@ -194,6 +195,7 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 
 	INIT_LIST_HEAD(&priv->objects);
 	mutex_init(&priv->obj_lock);
+	msm_gem_free_init(priv);
 
 	/*
 	 * Initialize the LRUs:
