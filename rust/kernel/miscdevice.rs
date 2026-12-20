@@ -14,8 +14,10 @@ use crate::{
     device::Device,
     error::to_result,
     fs::{
+        file::Offset,
         File,
-        Kiocb, //
+        Kiocb,
+        LocalFile, //
     },
     iov::{
         IovIterDest,
@@ -183,6 +185,15 @@ pub trait MiscDevice: Sized + Sync {
         _file: &File,
         _vma: &VmaNew,
     ) -> Result;
+
+    /// Seek this miscdevice.
+    #[optional]
+    fn llseek(
+        _device: <Self::File as ForeignOwnable>::Borrowed<'_>,
+        _file: &LocalFile,
+        _offset: Offset,
+        _whence: c_int,
+    ) -> Result<Offset>;
 
     /// Read from this miscdevice.
     #[optional]
@@ -426,7 +437,27 @@ impl<T: MiscDevice> MiscdeviceVTable<T> {
         T::show_fdinfo(device, m, file);
     }
 
+    /// # Safety
+    ///
+    /// `file` must be a valid file that is associated with a `MiscDeviceRegistration<T>`.
+    unsafe extern "C" fn llseek(file: *mut bindings::file, offset: Offset, whence: c_int) -> Offset {
+        // SAFETY: The llseek call of a file can access the private data.
+        let private = unsafe { (*file).private_data };
+        // SAFETY: This is a Rust Miscdevice, so we call `into_foreign` in `open` and
+        // `from_foreign` in `release`, and `llseek` is guaranteed to be called between those
+        // two operations.
+        let device = unsafe { <T::File as ForeignOwnable>::borrow(private) };
+        // SAFETY: The file is valid for the duration of this call.
+        let file = unsafe { LocalFile::from_raw_file(file) };
+
+        match T::llseek(device, file, offset, whence) {
+            Ok(res) => res,
+            Err(err) => Offset::from(err.to_errno()),
+        }
+    }
+
     const VTABLE: bindings::file_operations = bindings::file_operations {
+        llseek: if T::HAS_LLSEEK { Some(Self::llseek) } else { None },
         open: Some(Self::open),
         release: Some(Self::release),
         mmap: if T::HAS_MMAP { Some(Self::mmap) } else { None },
