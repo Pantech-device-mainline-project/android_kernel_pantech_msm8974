@@ -44,6 +44,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 
 static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
 {
+	atomic_inc(&to_msm_bo(obj)->handles);
 	msm_gem_vma_get(obj);
 	update_ctx_mem(file, obj->size);
 	return 0;
@@ -55,17 +56,42 @@ static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 {
 	struct msm_context *ctx = file->driver_priv;
+	struct msm_drm_private *priv = obj->dev->dev_private;
+	struct drm_gpuvm *vm = ctx->vm;
 	struct drm_exec exec;
+	bool global_vm = priv->gpu && !priv->gpu->funcs->create_private_vm;
+	bool last = atomic_dec_and_test(&to_msm_bo(obj)->handles);
 
 	update_ctx_mem(file, -obj->size);
 	msm_gem_vma_put(obj);
+
+	if (global_vm) {
+		/*
+		 * Without private address spaces every context uses the
+		 * global VM: another context may still be using the mapping
+		 * of a shared buffer, so it stays for as long as somebody
+		 * else has a handle.
+		 *
+		 * It must go with the last handle though, and cannot be left
+		 * to the freeing of the object: the mapping holds a reference
+		 * to the object (through its drm_gpuvm_bo), so that an object
+		 * which is still mapped is never freed. And whoever closes
+		 * the last handle need not have used the GPU at all: a
+		 * compositor that only puts the buffer on a plane has no VM
+		 * of its own yet.
+		 */
+		if (!last)
+			return;
+
+		vm = priv->gpu->vm;
+	}
 
 	/*
 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
 	 * put_iova_spaces() with vm=NULL would be bad, in that it will tear-
 	 * down the mappings of shared buffers in other contexts.
 	 */
-	if (!ctx->vm)
+	if (!vm)
 		return;
 
 	/*
@@ -83,8 +109,14 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
 	dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
 			      MAX_SCHEDULE_TIMEOUT);
 
-	msm_gem_lock_vm_and_obj(&exec, obj, ctx->vm);
-	put_iova_spaces(obj, ctx->vm, true, "close");
+	msm_gem_lock_vm_and_obj(&exec, obj, vm);
+	/*
+	 * Another context may have opened the buffer during the wait above, and
+	 * userspace asks for the iova only once: it has to stay valid then.
+	 * Later openers take these locks to get it, and see a new mapping.
+	 */
+	if (!global_vm || !atomic_read(&to_msm_bo(obj)->handles))
+		put_iova_spaces(obj, vm, true, "close");
 	drm_exec_fini(&exec);     /* drop locks */
 }
 

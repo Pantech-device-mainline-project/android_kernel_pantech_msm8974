@@ -259,6 +259,9 @@ struct msm_gem_object {
 	 * torn down.
 	 */
 	atomic_t vma_ref;
+
+	/** @handles: Number of open userspace handles, of all the contexts. */
+	atomic_t handles;
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
 
