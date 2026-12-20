@@ -204,6 +204,39 @@ config CPU_FREQ_GOV_SCHEDUTIL
 
 comment "CPU frequency scaling drivers"
 
+config CPU_INPUT_BOOST
+	tristate "Raise the CPU minimum frequencies on input"
+	depends on INPUT
+	help
+	  When the user touches the screen or presses a key, raise the minimum
+	  frequency of the CPUs for a while (the input boost of the Qualcomm
+	  kernels), through the frequency QoS of the policies.
+
+config CPU_INPUT_BOOST_FREQ
+	string "Boosted minimums, as cpu:kHz pairs"
+	depends on CPU_INPUT_BOOST
+	default ""
+
+config CPU_INPUT_BOOST_MS
+	int "How long a boost lasts after the last input, in ms"
+	depends on CPU_INPUT_BOOST
+	default 100
+
+config CPU_INPUT_BOOST_DEVFREQ
+	string "A devfreq device boosted too, as device:kHz"
+	depends on CPU_INPUT_BOOST
+	default ""
+	help
+	  The platform device of a devfreq device (the GPU, as
+	  "1c00000.gpu:525000") whose minimum frequency is raised on input as
+	  well, through its PM QoS. What a touch has the GPU draw comes in
+	  bursts, which its governor only sees a polling interval later.
+
+config CPU_INPUT_BOOST_DEVFREQ_MS
+	int "How long the boost of the devfreq device lasts, in ms"
+	depends on CPU_INPUT_BOOST
+	default 500
+
 config CPUFREQ_DT
 	tristate "Generic DT based cpufreq driver"
 	depends on HAVE_CLK && OF
