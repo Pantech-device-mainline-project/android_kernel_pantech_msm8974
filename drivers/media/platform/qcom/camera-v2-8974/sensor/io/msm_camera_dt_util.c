@@ -16,6 +16,8 @@
 #include "msm_camera_i2c_mux.h"
 #include "msm_cci.h"
 
+DEFINE_MUTEX(msm_camera_probe_power_lock);
+
 #undef CDBG
 #ifdef CONFIG_MSM_CAMERA_DT_DEBUG
 #define CDBG(fmt, args...) pr_err(fmt, ##args)

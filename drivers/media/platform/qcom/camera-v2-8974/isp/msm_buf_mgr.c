@@ -181,6 +181,7 @@ static int msm_isp_buf_prepare(struct msm_isp_buf_mgr *buf_mgr,
 	struct msm_isp_bufq *bufq = NULL;
 	struct msm_isp_buffer *buf_info = NULL;
 	struct v4l2_buffer *buf = NULL;
+	struct v4l2_buffer vb2_v4l2_buf = {};
 	struct v4l2_plane *plane = NULL;
 
 	buf_info = msm_isp_get_buf_ptr(buf_mgr,
@@ -212,7 +213,26 @@ static int msm_isp_buf_prepare(struct msm_isp_buf_mgr *buf_mgr,
 	spin_unlock_irqrestore(&bufq->bufq_lock, flags);
 
 	if (vb2_buf) {
-		buf = &vb2_buf->v4l2_buf;
+		unsigned int i;
+
+		/*
+		 * vb2 no longer keeps the v4l2_buffer of the queueing: take
+		 * the planes from the buffer, whose userptr is the ION fd.
+		 */
+		if (vb2_buf->num_planes > VIDEO_MAX_PLANES)
+			return rc;
+		plane = kcalloc(vb2_buf->num_planes, sizeof(*plane),
+				GFP_KERNEL);
+		if (!plane)
+			return -ENOMEM;
+		for (i = 0; i < vb2_buf->num_planes; i++) {
+			plane[i].m.userptr = vb2_buf->planes[i].m.userptr;
+			plane[i].length = vb2_buf->planes[i].length;
+			plane[i].data_offset = vb2_buf->planes[i].data_offset;
+		}
+		vb2_v4l2_buf.length = vb2_buf->num_planes;
+		vb2_v4l2_buf.m.planes = plane;
+		buf = &vb2_v4l2_buf;
 		buf_info->vb2_buf = vb2_buf;
 	} else {
 		buf = &info->buffer;
@@ -336,13 +356,13 @@ static int msm_isp_get_buf(struct msm_isp_buf_mgr *buf_mgr, uint32_t id,
 		vb2_buf = buf_mgr->vb2_ops->get_buf(
 			bufq->session_id, bufq->stream_id);
 		if (vb2_buf) {
-			if (vb2_buf->v4l2_buf.index < bufq->num_bufs) {
+			if (vb2_buf->index < bufq->num_bufs) {
 				*buf_info =
-					&bufq->bufs[vb2_buf->v4l2_buf.index];
+					&bufq->bufs[vb2_buf->index];
 				(*buf_info)->vb2_buf = vb2_buf;
 			} else {
 				pr_err("%s: Incorrect buf index %d\n",
-					__func__, vb2_buf->v4l2_buf.index);
+					__func__, vb2_buf->index);
 				rc = -EINVAL;
 			}
 		}
@@ -498,8 +518,8 @@ static int msm_isp_buf_done(struct msm_isp_buf_mgr *buf_mgr,
 		buf_info->state = MSM_ISP_BUFFER_STATE_DISPATCHED;
 		spin_unlock_irqrestore(&bufq->bufq_lock, flags);
 		if (MSM_ISP_BUFFER_SRC_HAL == BUF_SRC(bufq->stream_id)) {
-			buf_info->vb2_buf->v4l2_buf.timestamp = *tv;
-			buf_info->vb2_buf->v4l2_buf.sequence  = frame_id;
+			buf_info->vb2_buf->timestamp = camv2_timeval_to_ns(&(*tv));
+			to_vb2_v4l2_buffer(buf_info->vb2_buf)->sequence = frame_id;
 			buf_mgr->vb2_ops->buf_done(buf_info->vb2_buf,
 				bufq->session_id, bufq->stream_id);
 		} else {

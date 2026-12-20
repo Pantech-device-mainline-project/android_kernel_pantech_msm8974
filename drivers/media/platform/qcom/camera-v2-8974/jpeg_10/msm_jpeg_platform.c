@@ -242,7 +242,7 @@ int msm_jpeg_platform_init(struct platform_device *pdev,
 	JPEG_DBG("%s:%d] jpeg_vbif 0x%x", __func__, __LINE__,
 		(uint32_t)pgmn_dev->jpeg_vbif);
 
-#ifdef CONFIG_MSM_IOMMU
+#ifdef CONFIG_MSMB_CAMERA
 	for (i = 0; i < pgmn_dev->iommu_cnt; i++) {
 		rc = iommu_attach_device(pgmn_dev->domain,
 				pgmn_dev->iommu_ctx_arr[i]);
@@ -277,7 +277,7 @@ int msm_jpeg_platform_init(struct platform_device *pdev,
 	return rc;
 
 fail_request_irq:
-#ifdef CONFIG_MSM_IOMMU
+#ifdef CONFIG_MSMB_CAMERA
 	for (i = 0; i < pgmn_dev->iommu_cnt; i++) {
 		JPEG_PR_ERR("%s:%d] dom 0x%x ctx 0x%x", __func__, __LINE__,
 					(uint32_t)pgmn_dev->domain,
@@ -322,7 +322,7 @@ int msm_jpeg_platform_release(struct resource *mem, void *base, int irq,
 
 	free_irq(irq, context);
 
-#ifdef CONFIG_MSM_IOMMU
+#ifdef CONFIG_MSMB_CAMERA
 	for (i = 0; i < pgmn_dev->iommu_cnt; i++) {
 		iommu_detach_device(pgmn_dev->domain,
 				pgmn_dev->iommu_ctx_arr[i]);

@@ -103,9 +103,10 @@ static const struct i2c_device_id imx214_i2c_id[] = {
 	{ }
 };
 
-static int32_t msm_imx214_i2c_probe(struct i2c_client *client,
-	const struct i2c_device_id *id)
+static int32_t msm_imx214_i2c_probe(struct i2c_client *client)
 {
+	const struct i2c_device_id *id = i2c_client_get_device_id(client);
+
 	return msm_sensor_i2c_probe(client, id, &imx214_s_ctrl);
 }
 
@@ -141,7 +142,7 @@ static int32_t imx214_platform_probe(struct platform_device *pdev)
 	int32_t rc = 0;
 	const struct of_device_id *match;
 	match = of_match_device(imx214_dt_match, &pdev->dev);
-	rc = msm_sensor_platform_probe(pdev, match->data);
+	rc = msm_sensor_platform_probe(pdev, (void *)match->data);
 	return rc;
 }
 

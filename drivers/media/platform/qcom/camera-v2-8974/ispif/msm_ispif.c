@@ -135,14 +135,6 @@ static int msm_ispif_reset(struct ispif_device *ispif)
 	return rc;
 }
 
-static int msm_ispif_subdev_g_chip_ident(struct v4l2_subdev *sd,
-	struct v4l2_dbg_chip_ident *chip)
-{
-	BUG_ON(!chip);
-	chip->ident = V4L2_IDENT_ISPIF;
-	chip->revision = 0;
-	return 0;
-}
 
 static void msm_ispif_sel_csid_core(struct ispif_device *ispif,
 	uint8_t intftype, uint8_t csid, uint8_t vfe_intf)
@@ -990,7 +982,6 @@ end:
 }
 
 static struct v4l2_subdev_core_ops msm_ispif_subdev_core_ops = {
-	.g_chip_ident = &msm_ispif_subdev_g_chip_ident,
 	.ioctl = &msm_ispif_subdev_ioctl,
 };
 
@@ -1026,7 +1017,7 @@ static int __devinit ispif_probe(struct platform_device *pdev)
 	mutex_init(&ispif->mutex);
 
 	media_entity_init(&ispif->msm_sd.sd.entity, 0, NULL, 0);
-	ispif->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	ispif->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	ispif->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_ISPIF;
 	ispif->msm_sd.sd.entity.name = pdev->name;
 	ispif->msm_sd.close_seq = MSM_SD_CLOSE_1ST_CATEGORY | 0x1;
@@ -1088,6 +1079,7 @@ error_sd_register:
 
 static const struct of_device_id msm_ispif_dt_match[] = {
 	{.compatible = "qcom,ispif"},
+	{ }
 };
 
 MODULE_DEVICE_TABLE(of, msm_ispif_dt_match);
@@ -1095,6 +1087,7 @@ MODULE_DEVICE_TABLE(of, msm_ispif_dt_match);
 static struct platform_driver ispif_driver = {
 	.probe = ispif_probe,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = MSM_ISPIF_DRV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = msm_ispif_dt_match,

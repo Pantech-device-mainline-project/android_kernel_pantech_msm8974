@@ -2,6 +2,7 @@
 
 comment "Qualcomm media platform drivers"
 
+source "drivers/media/platform/qcom/camera-v2-8974/Kconfig"
 source "drivers/media/platform/qcom/camss/Kconfig"
 source "drivers/media/platform/qcom/iris/Kconfig"
 source "drivers/media/platform/qcom/venus/Kconfig"

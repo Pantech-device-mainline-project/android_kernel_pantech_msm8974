@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/io.h>
 #include <media/v4l2-subdev.h>
+#include <media/v4l2-ioctl.h>
 #include <linux/ratelimit.h>
 
 #include "msm.h"
@@ -90,6 +91,7 @@ int msm_isp_init_bandwidth_mgr(enum msm_isp_hw_client client)
 		msm_bus_scale_register_client(&msm_isp_bus_client_pdata);
 	if (!isp_bandwidth_mgr.bus_client) {
 		pr_err("%s: client register failed\n", __func__);
+		isp_bandwidth_mgr.use_count--;
 		mutex_unlock(&bandwidth_mgr_mutex);
 		return -EINVAL;
 	}
@@ -112,6 +114,7 @@ int msm_isp_update_bandwidth(enum msm_isp_hw_client client,
 	if (!isp_bandwidth_mgr.use_count ||
 		!isp_bandwidth_mgr.bus_client) {
 		pr_err("%s: bandwidth manager inactive\n", __func__);
+		mutex_unlock(&bandwidth_mgr_mutex);
 		return -EINVAL;
 	}
 
@@ -147,8 +150,10 @@ void msm_isp_deinit_bandwidth_mgr(enum msm_isp_hw_client client)
 		return;
 	}
 
-	if (!isp_bandwidth_mgr.bus_client)
+	if (!isp_bandwidth_mgr.bus_client) {
+		mutex_unlock(&bandwidth_mgr_mutex);
 		return;
+	}
 
 	msm_bus_scale_client_update_request(
 	   isp_bandwidth_mgr.bus_client, 0);
@@ -198,7 +203,7 @@ int msm_isp_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
 {
 	struct vfe_device *vfe_dev = v4l2_get_subdevdata(sd);
 	int rc = 0;
-	rc = v4l2_event_subscribe(fh, sub, MAX_ISP_V4l2_EVENTS);
+	rc = v4l2_event_subscribe(fh, sub, MAX_ISP_V4l2_EVENTS, NULL);
 	if (rc == 0) {
 		if (sub->type == V4L2_EVENT_ALL) {
 			int i;
@@ -327,7 +332,7 @@ int msm_isp_cfg_input(struct vfe_device *vfe_dev, void *arg)
 	return rc;
 }
 
-long msm_isp_ioctl(struct v4l2_subdev *sd,
+static long __msm_isp_ioctl(struct v4l2_subdev *sd,
 	unsigned int cmd, void *arg)
 {
 	long rc = 0;
@@ -415,6 +420,68 @@ long msm_isp_ioctl(struct v4l2_subdev *sd,
 		rc = -EINVAL;
 	}
 	return rc;
+}
+
+/*
+ * struct msm_isp_qbuf_info embeds a struct v4l2_buffer, whose timestamp is
+ * 64-bit in the kernel now. The daemon is built with a 32-bit timeval:
+ * take its layout, with the size of that struct in the ioctl number, and
+ * hand the stack the kernel one.
+ */
+struct msm_isp_qbuf_info_time32 {
+	uint32_t handle;
+	int buf_idx;
+	struct v4l2_buffer_time32 buffer;
+	uint32_t dirty_buf;
+};
+
+#define VIDIOC_MSM_ISP_ENQUEUE_BUF_TIME32 \
+	_IOWR('V', BASE_VIDIOC_PRIVATE+2, struct msm_isp_qbuf_info_time32)
+
+static long msm_isp_enqueue_buf_time32(struct v4l2_subdev *sd,
+	struct msm_isp_qbuf_info_time32 *info32)
+{
+	struct msm_isp_qbuf_info info;
+	struct v4l2_buffer *b = &info.buffer;
+	struct v4l2_buffer_time32 *b32 = &info32->buffer;
+	long rc;
+
+	memset(&info, 0, sizeof(info));
+	info.handle = info32->handle;
+	info.buf_idx = info32->buf_idx;
+	info.dirty_buf = info32->dirty_buf;
+	b->index = b32->index;
+	b->type = b32->type;
+	b->bytesused = b32->bytesused;
+	b->flags = b32->flags;
+	b->field = b32->field;
+	b->timestamp.tv_sec = b32->timestamp.tv_sec;
+	b->timestamp.tv_usec = b32->timestamp.tv_usec;
+	b->timecode = b32->timecode;
+	b->sequence = b32->sequence;
+	b->memory = b32->memory;
+	b->m.userptr = b32->m.userptr;
+	b->length = b32->length;
+	b->reserved2 = b32->reserved2;
+	b->request_fd = b32->request_fd;
+
+	rc = __msm_isp_ioctl(sd, VIDIOC_MSM_ISP_ENQUEUE_BUF, &info);
+
+	info32->handle = info.handle;
+	info32->buf_idx = info.buf_idx;
+	info32->dirty_buf = info.dirty_buf;
+	return rc;
+}
+
+long msm_isp_ioctl(struct v4l2_subdev *sd,
+	unsigned int cmd, void *arg)
+{
+	if (sizeof(struct msm_isp_qbuf_info_time32) !=
+	    sizeof(struct msm_isp_qbuf_info) &&
+	    cmd == VIDIOC_MSM_ISP_ENQUEUE_BUF_TIME32)
+		return msm_isp_enqueue_buf_time32(sd, arg);
+
+	return __msm_isp_ioctl(sd, cmd, arg);
 }
 
 static int msm_isp_send_hw_cmd(struct vfe_device *vfe_dev,

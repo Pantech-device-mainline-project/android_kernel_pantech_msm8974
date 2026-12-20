@@ -40,6 +40,8 @@ struct camera_v4l2_private {
 	unsigned int stream_id;
 	unsigned int is_vb2_valid; /*0 if no vb2 buffers on stream, else 1*/
 	struct vb2_queue vb2_q;
+	/* Serializes the calls into the queue; vb2 drops it to wait */
+	struct mutex lock;
 };
 
 static void camera_pack_event(struct file *filep, int evt_id,
@@ -197,14 +199,17 @@ static int camera_v4l2_reqbufs(struct file *filep, void *fh,
 {
 	int ret;
 	struct msm_session *session;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 	struct msm_video_device *pvdev = video_drvdata(filep);
 	unsigned int session_id = pvdev->vdev->num;
 	session = msm_session_find(session_id);
 	if (WARN_ON(!session))
 		return -EIO;
 	mutex_lock(&session->lock);
+	mutex_lock(&sp->lock);
 	ret = vb2_reqbufs(&sp->vb2_q, req);
+	mutex_unlock(&sp->lock);
 	mutex_unlock(&session->lock);
 	return ret;
 }
@@ -220,14 +225,17 @@ static int camera_v4l2_qbuf(struct file *filep, void *fh,
 {
 	int ret;
 	struct msm_session *session;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 		struct msm_video_device *pvdev = video_drvdata(filep);
 	unsigned int session_id = pvdev->vdev->num;
 	session = msm_session_find(session_id);
 	if (WARN_ON(!session))
 		return -EIO;
 	mutex_lock(&session->lock);
-	ret = vb2_qbuf(&sp->vb2_q, pb);
+	mutex_lock(&sp->lock);
+	ret = vb2_qbuf(&sp->vb2_q, NULL, pb);
+	mutex_unlock(&sp->lock);
 	mutex_unlock(&session->lock);
 	return ret;
 }
@@ -237,14 +245,17 @@ static int camera_v4l2_dqbuf(struct file *filep, void *fh,
 {
 	int ret;
 	struct msm_session *session;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 		struct msm_video_device *pvdev = video_drvdata(filep);
 	unsigned int session_id = pvdev->vdev->num;
 	session = msm_session_find(session_id);
 	if (WARN_ON(!session))
 		return -EIO;
 	mutex_lock(&session->lock);
+	mutex_lock(&sp->lock);
 	ret = vb2_dqbuf(&sp->vb2_q, pb, filep->f_flags & O_NONBLOCK);
+	mutex_unlock(&sp->lock);
 	mutex_unlock(&session->lock);
 	return ret;
 }
@@ -254,9 +265,12 @@ static int camera_v4l2_streamon(struct file *filep, void *fh,
 {
 	struct v4l2_event event;
 	int rc;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 
+	mutex_lock(&sp->lock);
 	rc = vb2_streamon(&sp->vb2_q, buf_type);
+	mutex_unlock(&sp->lock);
 	camera_pack_event(filep, MSM_CAMERA_SET_PARM,
 		MSM_CAMERA_PRIV_STREAM_ON, -1, &event);
 
@@ -273,7 +287,8 @@ static int camera_v4l2_streamoff(struct file *filep, void *fh,
 {
 	struct v4l2_event event;
 	int rc;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 
 	camera_pack_event(filep, MSM_CAMERA_SET_PARM,
 		MSM_CAMERA_PRIV_STREAM_OFF, -1, &event);
@@ -283,7 +298,9 @@ static int camera_v4l2_streamoff(struct file *filep, void *fh,
 		return rc;
 
 	rc = camera_check_event_status(&event);
+	mutex_lock(&sp->lock);
 	vb2_streamoff(&sp->vb2_q, buf_type);
+	mutex_unlock(&sp->lock);
 	return rc;
 }
 
@@ -314,7 +331,8 @@ static int camera_v4l2_s_fmt_vid_cap_mplane(struct file *filep, void *fh,
 	int rc = 0;
 	int i = 0;
 	struct v4l2_event event;
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 	struct msm_v4l2_format_data *user_fmt;
 
 	if (pfmt->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
@@ -378,7 +396,8 @@ static int camera_v4l2_s_parm(struct file *filep, void *fh,
 	struct v4l2_event event;
 	struct msm_v4l2_event_data *event_data =
 		(struct msm_v4l2_event_data *)&event.u.data[0];
-	struct camera_v4l2_private *sp = fh_to_private(fh);
+	/* The core passes no fh to the ioctl operations: take the file's */
+	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 
 	camera_pack_event(filep, MSM_CAMERA_SET_PARM,
 		MSM_CAMERA_PRIV_NEW_STREAM, -1, &event);
@@ -408,18 +427,18 @@ error:
 }
 
 static int camera_v4l2_subscribe_event(struct v4l2_fh *fh,
-	struct v4l2_event_subscription *sub)
+	const struct v4l2_event_subscription *sub)
 {
 	int rc = 0;
 	struct camera_v4l2_private *sp = fh_to_private(fh);
 
-	rc = v4l2_event_subscribe(&sp->fh, sub, 5);
+	rc = v4l2_event_subscribe(&sp->fh, sub, 5, NULL);
 
 	return rc;
 }
 
 static int camera_v4l2_unsubscribe_event(struct v4l2_fh *fh,
-	struct v4l2_event_subscription *sub)
+	const struct v4l2_event_subscription *sub)
 {
 	int rc = 0;
 	struct camera_v4l2_private *sp = fh_to_private(fh);
@@ -431,11 +450,6 @@ static int camera_v4l2_unsubscribe_event(struct v4l2_fh *fh,
 
 static const struct v4l2_ioctl_ops camera_v4l2_ioctl_ops = {
 	.vidioc_querycap = camera_v4l2_querycap,
-	.vidioc_s_crop = camera_v4l2_s_crop,
-	.vidioc_g_crop = camera_v4l2_g_crop,
-	.vidioc_queryctrl = camera_v4l2_queryctrl,
-	.vidioc_g_ctrl = camera_v4l2_g_ctrl,
-	.vidioc_s_ctrl = camera_v4l2_s_ctrl,
 	.vidioc_reqbufs = camera_v4l2_reqbufs,
 	.vidioc_querybuf = camera_v4l2_querybuf,
 	.vidioc_qbuf = camera_v4l2_qbuf,
@@ -455,6 +469,63 @@ static const struct v4l2_ioctl_ops camera_v4l2_ioctl_ops = {
 	.vidioc_unsubscribe_event = camera_v4l2_unsubscribe_event,
 };
 
+/*
+ * The camera daemon and the HAL drive a stream through VIDIOC_S_CTRL and
+ * VIDIOC_G_CTRL with MSM_CAMERA_PRIV_* ids above V4L2_CID_PRIVATE_BASE, and
+ * set the crop with VIDIOC_S_CROP. The V4L2 core now turns these into
+ * extended controls and selections and refuses private ids, so serve them
+ * before handing the rest to video_ioctl2().
+ */
+static long camera_v4l2_ioctl(struct file *filep, unsigned int cmd,
+	unsigned long arg)
+{
+	void __user *uarg = (void __user *)arg;
+	void *fh = filep->private_data;
+	long rc;
+
+	switch (cmd) {
+	case VIDIOC_S_CTRL:
+	case VIDIOC_G_CTRL: {
+		struct v4l2_control ctrl;
+
+		if (copy_from_user(&ctrl, uarg, sizeof(ctrl)))
+			return -EFAULT;
+		if (cmd == VIDIOC_S_CTRL)
+			rc = camera_v4l2_s_ctrl(filep, fh, &ctrl);
+		else
+			rc = camera_v4l2_g_ctrl(filep, fh, &ctrl);
+		if (!rc && copy_to_user(uarg, &ctrl, sizeof(ctrl)))
+			return -EFAULT;
+		return rc;
+	}
+	case VIDIOC_QUERYCTRL: {
+		struct v4l2_queryctrl qc;
+
+		if (copy_from_user(&qc, uarg, sizeof(qc)))
+			return -EFAULT;
+		rc = camera_v4l2_queryctrl(filep, fh, &qc);
+		if (!rc && copy_to_user(uarg, &qc, sizeof(qc)))
+			return -EFAULT;
+		return rc;
+	}
+	case VIDIOC_S_CROP:
+	case VIDIOC_G_CROP: {
+		struct v4l2_crop crop;
+
+		if (copy_from_user(&crop, uarg, sizeof(crop)))
+			return -EFAULT;
+		if (cmd == VIDIOC_S_CROP)
+			return camera_v4l2_s_crop(filep, fh, &crop);
+		rc = camera_v4l2_g_crop(filep, fh, &crop);
+		if (!rc && copy_to_user(uarg, &crop, sizeof(crop)))
+			return -EFAULT;
+		return rc;
+	}
+	default:
+		return video_ioctl2(filep, cmd, arg);
+	}
+}
+
 static int camera_v4l2_fh_open(struct file *filep)
 {
 	struct msm_video_device *pvdev = video_drvdata(filep);
@@ -470,7 +541,7 @@ static int camera_v4l2_fh_open(struct file *filep)
 	sp->stream_id = atomic_read(&pvdev->opened);
 
 	v4l2_fh_init(&sp->fh, pvdev->vdev);
-	v4l2_fh_add(&sp->fh);
+	v4l2_fh_add(&sp->fh, filep);
 
 	return 0;
 }
@@ -480,7 +551,7 @@ static int camera_v4l2_fh_release(struct file *filep)
 	struct camera_v4l2_private *sp = fh_to_private(filep->private_data);
 
 	if (sp) {
-		v4l2_fh_del(&sp->fh);
+		v4l2_fh_del(&sp->fh, filep);
 		v4l2_fh_exit(&sp->fh);
 	}
 
@@ -507,11 +578,12 @@ static int camera_v4l2_vb2_q_init(struct file *filep)
 	/* default queue type */
 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	q->io_modes = VB2_USERPTR;
-	q->io_flags = 0;
 	q->buf_struct_size = sizeof(struct msm_vb2_buffer);
-	vb2_queue_init(q);
+	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+	mutex_init(&sp->lock);
+	q->lock = &sp->lock;
 
-	return 0;
+	return vb2_queue_init(q);
 }
 
 static void camera_v4l2_vb2_q_release(struct file *filep)
@@ -578,7 +650,7 @@ fh_open_fail:
 	return rc;
 }
 
-static unsigned int camera_v4l2_poll(struct file *filep,
+static __poll_t camera_v4l2_poll(struct file *filep,
 	struct poll_table_struct *wait)
 {
 	int rc = 0;
@@ -640,7 +712,7 @@ static struct v4l2_file_operations camera_v4l2_fops = {
 	.open	= camera_v4l2_open,
 	.poll	= camera_v4l2_poll,
 	.release = camera_v4l2_close,
-	.ioctl   = video_ioctl2,
+	.unlocked_ioctl = camera_v4l2_ioctl,
 };
 
 int camera_init_v4l2(struct device *dev, unsigned int *session)
@@ -679,6 +751,10 @@ int camera_init_v4l2(struct device *dev, unsigned int *session)
 			sizeof(v4l2_dev->mdev->model));
 
 	v4l2_dev->mdev->dev = dev;
+	/* The media core needs its lists set up before registration */
+	media_device_init(v4l2_dev->mdev);
+	/* The daemon and the HAL walk the entity IDs one by one */
+	v4l2_dev->mdev->legacy_entity_ids = true;
 
 	rc = media_device_register(v4l2_dev->mdev);
 	if (WARN_ON(rc < 0))
@@ -687,7 +763,7 @@ int camera_init_v4l2(struct device *dev, unsigned int *session)
 	rc = media_entity_init(&pvdev->vdev->entity, 0, NULL, 0);
 	if (WARN_ON(rc < 0))
 		goto entity_fail;
-	pvdev->vdev->entity.type = MEDIA_ENT_T_DEVNODE_V4L;
+	pvdev->vdev->entity.function = MEDIA_ENT_T_DEVNODE_V4L;
 	pvdev->vdev->entity.group_id = QCAMERA_VNODE_GROUP_ID;
 #endif
 
@@ -704,6 +780,9 @@ int camera_init_v4l2(struct device *dev, unsigned int *session)
 	pvdev->vdev->ioctl_ops = &camera_v4l2_ioctl_ops;
 	pvdev->vdev->minor     = -1;
 	pvdev->vdev->vfl_type  = VFL_TYPE_GRABBER;
+	/* Video nodes without device caps no longer register */
+	pvdev->vdev->device_caps = V4L2_CAP_STREAMING |
+			V4L2_CAP_VIDEO_OUTPUT | V4L2_CAP_VIDEO_CAPTURE;
 	rc = video_register_device(pvdev->vdev,
 		VFL_TYPE_GRABBER, -1);
 	if (WARN_ON(rc < 0))

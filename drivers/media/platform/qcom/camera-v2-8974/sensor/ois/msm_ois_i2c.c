@@ -10,6 +10,7 @@
  * GNU General Public License for more details.
  */
 
+#include <linux/firmware.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/syscalls.h>
@@ -121,35 +122,21 @@ int32_t e2p_write(uint16_t UsAdr, uint8_t UcLen, uint8_t *UcPtr)
 
 static int32_t load_bin(uint8_t *ois_bin, uint32_t filesize, char *filename)
 {
-	int fd1;
-	uint8_t fs_name_buf1[256];
-	uint32_t cur_fd_pos;
+	const struct firmware *fw;
 	int32_t rc = OIS_SUCCESS;
-	mm_segment_t old_fs = get_fs();
 
-	set_fs(KERNEL_DS);
-	sprintf(fs_name_buf1, "/system/vendor/firmware/%s", filename);
-	fd1 = sys_open(fs_name_buf1, O_RDONLY, 0);
-	if (fd1 < 0) {
+	/* /vendor/firmware is on the search path of the firmware loader */
+	if (request_firmware(&fw, filename, NULL)) {
 		pr_err("%s: File not exist \n", __func__);
-		rc = OIS_INIT_LOAD_BIN_ERROR;
-		goto END;
+		return OIS_INIT_LOAD_BIN_ERROR;
 	}
-	if ((unsigned)sys_lseek(fd1, (off_t)0, 2) != filesize) {
+	if (fw->size != filesize) {
 		pr_err("%s: File size error \n", __func__);
 		rc = OIS_INIT_LOAD_BIN_ERROR;
-		goto END;
+	} else {
+		memcpy(ois_bin, fw->data, filesize);
 	}
-	cur_fd_pos = (unsigned)sys_lseek(fd1, (off_t)0, 0);
-	memset(ois_bin, 0x00, filesize);
-	if ((unsigned)sys_read(fd1, (char __user *)ois_bin, filesize) != filesize) {
-		pr_err("%s: File read error \n", __func__);
-		rc = OIS_INIT_LOAD_BIN_ERROR;
-	}
-
-END:
-	sys_close(fd1);
-	set_fs(old_fs);
+	release_firmware(fw);
 	return rc;
 }
 

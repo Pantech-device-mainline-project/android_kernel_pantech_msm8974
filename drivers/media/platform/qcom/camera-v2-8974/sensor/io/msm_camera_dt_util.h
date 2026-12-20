@@ -46,4 +46,12 @@ int32_t msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 	enum msm_camera_device_type_t device_type,
 	struct msm_camera_i2c_client *sensor_i2c_client);
 
+/*
+ * The CCI children (sensors, EEPROMs) probe asynchronously, but some of them
+ * share GPIOs and rails (the imx214 and its EEPROM both drive GPIO 58/90).
+ * Each probe powers its module up, talks to it and powers it down again;
+ * this lock keeps those sequences from overlapping.
+ */
+extern struct mutex msm_camera_probe_power_lock;
+
 #endif

@@ -762,4 +762,5 @@
 #include "qcom-msm8974pro-pantech-ef63-battery.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-leds.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-audio.dtsi"
+#include "qcom-msm8974pro-pantech-ef63-camera.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-dmb.dtsi"

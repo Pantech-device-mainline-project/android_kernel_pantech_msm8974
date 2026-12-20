@@ -177,14 +177,6 @@ static int msm_csid_irq_routine(struct v4l2_subdev *sd, u32 status,
 	return 0;
 }
 
-static int msm_csid_subdev_g_chip_ident(struct v4l2_subdev *sd,
-			struct v4l2_dbg_chip_ident *chip)
-{
-	BUG_ON(!chip);
-	chip->ident = V4L2_IDENT_CSID;
-	chip->revision = 0;
-	return 0;
-}
 
 static struct msm_cam_clk_info csid_8960_clk_info[] = {
 	{"csi_src_clk", 177780000},
@@ -566,7 +558,6 @@ static long msm_csid_subdev_ioctl(struct v4l2_subdev *sd,
 static const struct v4l2_subdev_internal_ops msm_csid_internal_ops;
 
 static struct v4l2_subdev_core_ops msm_csid_subdev_core_ops = {
-	.g_chip_ident = &msm_csid_subdev_g_chip_ident,
 	.ioctl = &msm_csid_subdev_ioctl,
 	.interrupt_service_routine = msm_csid_irq_routine,
 };
@@ -643,11 +634,9 @@ static int __devinit csid_probe(struct platform_device *pdev)
 	snprintf(new_csid_dev->msm_sd.sd.name,
 			ARRAY_SIZE(new_csid_dev->msm_sd.sd.name), "msm_csid");
 	media_entity_init(&new_csid_dev->msm_sd.sd.entity, 0, NULL, 0);
-	new_csid_dev->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	new_csid_dev->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	new_csid_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CSID;
 	new_csid_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x5;
-	msm_sd_register(&new_csid_dev->msm_sd);
-
 	rc = request_irq(new_csid_dev->irq->start, msm_csid_irq,
 		IRQF_TRIGGER_RISING, "csid", new_csid_dev);
 	if (rc < 0) {
@@ -658,12 +647,8 @@ static int __devinit csid_probe(struct platform_device *pdev)
 		goto csid_no_resource;
 	}
 	disable_irq(new_csid_dev->irq->start);
-	if (rc < 0) {
-		release_mem_region(new_csid_dev->mem->start,
-			resource_size(new_csid_dev->mem));
-		pr_err("%s Error registering irq ", __func__);
-		goto csid_no_resource;
-	}
+	/* Registered last: a failure above leaves nothing pointing at it */
+	msm_sd_register(&new_csid_dev->msm_sd);
 
 	new_csid_dev->csid_state = CSID_POWER_DOWN;
 	return 0;
@@ -684,6 +669,7 @@ MODULE_DEVICE_TABLE(of, msm_csid_dt_match);
 static struct platform_driver csid_driver = {
 	.probe = csid_probe,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = MSM_CSID_DRV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = msm_csid_dt_match,

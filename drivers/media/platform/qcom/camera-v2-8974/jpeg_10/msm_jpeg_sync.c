@@ -942,7 +942,7 @@ int __msm_jpeg_init(struct msm_jpeg_device *pgmn_dev)
 	msm_jpeg_q_init("input_rtn_q", &pgmn_dev->input_rtn_q);
 	msm_jpeg_q_init("input_buf_q", &pgmn_dev->input_buf_q);
 
-#ifdef CONFIG_MSM_IOMMU
+#ifdef CONFIG_MSMB_CAMERA
 	j = (pgmn_dev->iommu_cnt <= 1) ? idx : 0;
 	/*get device context for IOMMU*/
 	for (i = 0; i < pgmn_dev->iommu_cnt; i++) {
@@ -950,10 +950,10 @@ int __msm_jpeg_init(struct msm_jpeg_device *pgmn_dev)
 		JPEG_DBG("%s:%d] name %s", __func__, __LINE__, iommu_name[j]);
 		JPEG_DBG("%s:%d] ctx 0x%x", __func__, __LINE__,
 			(uint32_t)pgmn_dev->iommu_ctx_arr[i]);
-		if (!pgmn_dev->iommu_ctx_arr[i]) {
-			JPEG_PR_ERR("%s: No iommu fw context found\n",
-					__func__);
-			goto error;
+		if (IS_ERR_OR_NULL(pgmn_dev->iommu_ctx_arr[i])) {
+			/* The context devices may probe later */
+			mutex_destroy(&pgmn_dev->lock);
+			return -EPROBE_DEFER;
 		}
 		j++;
 	}
