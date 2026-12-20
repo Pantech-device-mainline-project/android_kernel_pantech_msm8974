@@ -16,6 +16,7 @@ obj-$(CONFIG_TIFM_CORE)       	+= tifm_core.o
 obj-$(CONFIG_TIFM_7XX1)       	+= tifm_7xx1.o
 obj-$(CONFIG_PHANTOM)		+= phantom.o
 obj-$(CONFIG_RPMB)		+= rpmb-core.o
+obj-$(CONFIG_FC8080)		+= fc8080/
 obj-$(CONFIG_FPC1080)		+= fpc1080.o
 obj-$(CONFIG_QCOM_SSC_TIME)	+= qcom-ssc-time.o
 obj-$(CONFIG_QCOM_COINCELL)	+= qcom-coincell.o
