@@ -105,6 +105,7 @@
 				entry-latency-us = <150>;
 				exit-latency-us = <200>;
 				min-residency-us = <2000>;
+				local-timer-stop;
 			};
 		};
 	};
@@ -126,7 +127,7 @@
 		compatible = "qcom,krait-cc-v2";
 		#clock-cells = <1>;
 		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>,
-			 <&hfpll_l2>, <&gcc GPLL0_VOTE>;
+			 <&hfpll_l2>, <&gcc GPLL0_AO_VOTE>;
 		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3",
 			      "hfpll_l2", "gpll0_vote";
 	};
@@ -149,6 +150,30 @@
 					    "MPSS",
 					    "LPSS",
 					    "PRONTO";
+		};
+
+		/*
+		 * Takes the wakeup interrupts while the interrupt controller
+		 * is off (XO shutdown, VDD minimization)
+		 */
+		mpm: interrupt-controller {
+			compatible = "qcom,mpm";
+			qcom,rpm-msg-ram = <&apss_mpm>;
+			interrupts = <GIC_SPI 171 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 168 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "wakeup", "rpm";
+			qcom,ipc = <&apcs 8 1>;
+			qcom,mmio-timer-frame = <&timer_frame0>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#power-domain-cells = <0>;
+			interrupt-parent = <&intc>;
+			qcom,mpm-pin-count = <64>;
+			qcom,mpm-pin-map = <2 184>,  /* TSENS upper/lower */
+					   <47 133>, /* USB3 HS PHY */
+					   <50 140>, /* USB1 HS async wakeup */
+					   <53 72>,  /* MDSS */
+					   <62 190>; /* SPMI */
 		};
 
 		smd-edge {
@@ -406,6 +431,7 @@
 		saw_l2: power-manager@f9012000 {
 			compatible = "qcom,msm8974-saw2-v2.1-l2", "qcom,saw2";
 			reg = <0xf9012000 0x1000>;
+			power-domains = <&mpm>;
 		};
 
 		watchdog@f9017000 {
@@ -424,7 +450,7 @@
 			reg = <0xf9020000 0x1000>;
 			clock-frequency = <19200000>;
 
-			frame@f9021000 {
+			timer_frame0: frame@f9021000 {
 				frame-number = <0>;
 				interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>,
 					     <GIC_SPI 7 IRQ_TYPE_LEVEL_HIGH>;
@@ -1231,9 +1257,11 @@
 			reg = <0xfc400000 0x4000>;
 
 			clocks = <&rpmcc RPM_SMD_XO_CLK_SRC>,
-				 <&sleep_clk>;
+				 <&sleep_clk>,
+				 <&rpmcc RPM_SMD_XO_A_CLK_SRC>;
 			clock-names = "xo",
-				      "sleep_clk";
+				      "sleep_clk",
+				      "xo_a";
 		};
 
 		rpm_msg_ram: sram@fc428000 {
@@ -1246,6 +1274,10 @@
 
 			apss_master_stats: sram@150 {
 				reg = <0x150 0x14>;
+			};
+
+			apss_mpm: sram@1d0 {
+				reg = <0x1d0 0x30>;
 			};
 
 			mpss_master_stats: sram@b50 {
@@ -1636,7 +1668,7 @@
 			      <0xfc4cb000 0x1000>,
 			      <0xfc4ca000 0x1000>;
 			interrupt-names = "periph_irq";
-			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+			interrupts-extended = <&mpm 62 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,ee = <0>;
 			qcom,channel = <0>;
 			#address-cells = <2>;
@@ -1740,6 +1772,7 @@
 			interrupt-controller;
 			#interrupt-cells = <2>;
 			interrupts = <GIC_SPI 208 IRQ_TYPE_LEVEL_HIGH>;
+			wakeup-parent = <&mpm>;
 
 			sdc1_off: sdc1-off-state {
 				clk-pins {
