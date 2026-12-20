@@ -18,6 +18,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -63,6 +64,8 @@ struct ocmem {
 	bool interleaved;
 	struct ocmem_region *regions;
 	unsigned long active_allocations;
+	/* The allocation of the graphics client, to bring back after a sleep */
+	struct ocmem_buf *gfx_buf;
 };
 
 #define OCMEM_MIN_ALIGN				SZ_64K
@@ -92,7 +95,7 @@ struct ocmem {
 #define OCMEM_REG_GEN_STATUS			0x0000000c
 
 #define OCMEM_REG_PSGSC_STATUS			0x00000038
-#define OCMEM_REG_PSGSC_CTL(i0)			(0x0000003c + 0x1*(i0))
+#define OCMEM_REG_PSGSC_CTL(i0)			(0x0000003c + 0x4*(i0))
 
 #define OCMEM_PSGSC_CTL_MACRO0_MODE(val)	FIELD_PREP(0x00000007, (val))
 #define OCMEM_PSGSC_CTL_MACRO1_MODE(val)	FIELD_PREP(0x00000070, (val))
@@ -210,6 +213,19 @@ struct ocmem *of_get_ocmem(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(of_get_ocmem);
 
+/* Give the GPU access to its part of the memory */
+static int ocmem_lock_gfx(struct ocmem *ocmem, struct ocmem_buf *buf)
+{
+	if (qcom_scm_ocmem_lock_available())
+		return qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
+					   buf->offset, buf->len, WIDE_MODE);
+
+	ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
+	ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, buf->offset + buf->len);
+
+	return 0;
+}
+
 struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 				 unsigned long size)
 {
@@ -237,22 +253,17 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 
 	update_range(ocmem, buf, CORE_ON, WIDE_MODE);
 
-	if (qcom_scm_ocmem_lock_available()) {
-		ret = qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
-					  buf->offset, buf->len, WIDE_MODE);
-		if (ret) {
-			dev_err(ocmem->dev, "could not lock: %d\n", ret);
-			ret = -EINVAL;
-			goto err_unlock;
-		}
-	} else {
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
-			    buf->offset + buf->len);
+	ret = ocmem_lock_gfx(ocmem, buf);
+	if (ret) {
+		dev_err(ocmem->dev, "could not lock: %d\n", ret);
+		ret = -EINVAL;
+		goto err_unlock;
 	}
 
 	dev_dbg(ocmem->dev, "using %ldK of OCMEM at 0x%08lx for client %d\n",
 		size / 1024, buf->addr, client);
+
+	ocmem->gfx_buf = buf;
 
 	return_ptr(buf);
 
@@ -270,6 +281,7 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 	if (WARN_ON(client != OCMEM_GRAPHICS))
 		return;
 
+	ocmem->gfx_buf = NULL;
 	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
 
 	if (qcom_scm_ocmem_lock_available()) {
@@ -418,6 +430,70 @@ static void ocmem_dev_remove(struct platform_device *pdev)
 	clk_disable_unprepare(ocmem->iface_clk);
 }
 
+/*
+ * The memory and its controller lose what they were told when the system
+ * sleeps deep enough (the supply of the multimedia subsystem is taken down to
+ * retention or off by the RPM), and nothing says so: the macros read as
+ * zeroes from then on. The contents need not survive, the GPU only renders
+ * its tiles there, but the memory has to be set up again as it was.
+ *
+ * So give the allocation up for the suspend and make it again in the resume,
+ * with the security configuration first, as the vendor kernel does each time
+ * it turns the clocks of the OCMEM on.
+ */
+static int ocmem_suspend(struct device *dev)
+{
+	struct ocmem *ocmem = dev_get_drvdata(dev);
+	struct ocmem_buf *buf = ocmem->gfx_buf;
+	int i, ret;
+
+	if (!buf)
+		return 0;
+
+	for (i = 0; i < ocmem->config->num_regions; i++)
+		ocmem_write(ocmem, OCMEM_REG_PSGSC_CTL(i),
+			    OCMEM_PSGSC_CTL_MACRO0_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO1_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO2_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO3_MODE(CLK_OFF));
+
+	if (qcom_scm_ocmem_lock_available()) {
+		ret = qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID,
+					    buf->offset, buf->len);
+		if (ret)
+			dev_warn(dev, "could not unlock for suspend: %d\n", ret);
+	}
+
+	return 0;
+}
+
+static int ocmem_resume(struct device *dev)
+{
+	struct ocmem *ocmem = dev_get_drvdata(dev);
+	struct ocmem_buf *buf = ocmem->gfx_buf;
+	int ret;
+
+	if (qcom_scm_restore_sec_cfg_available()) {
+		ret = qcom_scm_restore_sec_cfg(QCOM_SCM_OCMEM_DEV_ID, 0);
+		if (ret)
+			dev_err(dev, "could not restore the secure configuration: %d\n",
+				ret);
+	}
+
+	if (!buf)
+		return 0;
+
+	update_ocmem(ocmem);
+
+	ret = ocmem_lock_gfx(ocmem, buf);
+	if (ret)
+		dev_err(dev, "could not lock after resume: %d\n", ret);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ocmem_pm_ops, ocmem_suspend, ocmem_resume);
+
 static const struct ocmem_config ocmem_8226_config = {
 	.num_regions = 1,
 	.macro_size = SZ_128K,
@@ -441,6 +517,7 @@ static struct platform_driver ocmem_driver = {
 	.remove = ocmem_dev_remove,
 	.driver = {
 		.name = "ocmem",
+		.pm = pm_sleep_ptr(&ocmem_pm_ops),
 		.of_match_table = ocmem_of_match,
 	},
 };
