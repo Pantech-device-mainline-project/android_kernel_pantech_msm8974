@@ -4,6 +4,8 @@
  * Copyright (c) 2012-2013, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/hashtable.h>
+#include <linux/jhash.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/of_platform.h>
@@ -23,6 +25,7 @@
  * @ack:		completion for acks
  * @lock:		mutual exclusion around the send/complete pair
  * @ack_status:		result of the rpm request
+ * @kvps:		the values the rpm was given last, see qcom_rpm_smd_write()
  */
 struct qcom_smd_rpm {
 	struct rpmsg_endpoint *rpm_channel;
@@ -31,6 +34,26 @@ struct qcom_smd_rpm {
 	struct completion ack;
 	struct mutex lock;
 	int ack_status;
+
+	DECLARE_HASHTABLE(kvps, 7);
+};
+
+/* A key and value pair of a request, as the clients lay them out */
+struct qcom_rpm_kvp_hdr {
+	__le32 key;
+	__le32 nbytes;
+	u8 value[];
+};
+
+/* The value the rpm has for a key of a resource in a set */
+struct qcom_rpm_kvp {
+	struct hlist_node node;
+	u32 state;
+	u32 type;
+	u32 id;
+	u32 key;
+	u32 len;
+	u8 value[];
 };
 
 /**
@@ -82,6 +105,98 @@ struct qcom_rpm_message {
 #define RPM_MSG_TYPE_ERR		0x00727265 /* "err\0" */
 #define RPM_MSG_TYPE_MSG_ID		0x2367736d /* "msg#" */
 
+static u32 qcom_rpm_kvp_hash(int state, u32 type, u32 id, u32 key)
+{
+	return jhash_3words(type, id, key, state);
+}
+
+static struct qcom_rpm_kvp *qcom_rpm_kvp_find(struct qcom_smd_rpm *rpm,
+					      int state, u32 type, u32 id,
+					      u32 key)
+{
+	struct qcom_rpm_kvp *kvp;
+
+	hash_for_each_possible(rpm->kvps, kvp, node,
+			       qcom_rpm_kvp_hash(state, type, id, key))
+		if (kvp->state == state && kvp->type == type &&
+		    kvp->id == id && kvp->key == key)
+			return kvp;
+
+	return NULL;
+}
+
+/* Remember what the rpm took, or forget what it may or may not have taken */
+static void qcom_rpm_kvp_update(struct qcom_smd_rpm *rpm, int state, u32 type,
+				u32 id, const struct qcom_rpm_kvp_hdr *pair,
+				bool taken)
+{
+	u32 key = le32_to_cpu(pair->key), len = le32_to_cpu(pair->nbytes);
+	struct qcom_rpm_kvp *kvp = qcom_rpm_kvp_find(rpm, state, type, id, key);
+
+	if (kvp && (!taken || kvp->len != len)) {
+		hash_del(&kvp->node);
+		kfree(kvp);
+		kvp = NULL;
+	}
+	if (!taken)
+		return;
+
+	if (!kvp) {
+		kvp = kmalloc(struct_size(kvp, value, len), GFP_KERNEL);
+		if (!kvp)
+			return;
+		kvp->state = state;
+		kvp->type = type;
+		kvp->id = id;
+		kvp->key = key;
+		kvp->len = len;
+		hash_add(rpm->kvps, &kvp->node,
+			 qcom_rpm_kvp_hash(state, type, id, key));
+	}
+	memcpy(kvp->value, pair->value, len);
+}
+
+/*
+ * The pairs of @buf the rpm does not have yet, copied to @out: the clients
+ * write the aggregate of their votes whenever one of them changes, mostly
+ * what the rpm has already, and every request is a round trip that wakes the
+ * rpm up. Returns the size of what is left to send, or @count unfiltered with
+ * @pairs cleared if @buf is not a list of pairs.
+ */
+static size_t qcom_rpm_kvp_filter(struct qcom_smd_rpm *rpm, int state,
+				  u32 type, u32 id, const void *buf,
+				  size_t count, u8 *out, bool *pairs)
+{
+	const struct qcom_rpm_kvp_hdr *pair;
+	struct qcom_rpm_kvp *kvp;
+	size_t pos, len, left = 0;
+
+	for (pos = 0; pos < count; pos += sizeof(*pair) + len) {
+		if (count - pos < sizeof(*pair))
+			goto unfiltered;
+		pair = buf + pos;
+		len = le32_to_cpu(pair->nbytes);
+		if (len > count - pos - sizeof(*pair))
+			goto unfiltered;
+
+		kvp = qcom_rpm_kvp_find(rpm, state, type, id,
+					le32_to_cpu(pair->key));
+		if (kvp && kvp->len == len && !memcmp(kvp->value, pair->value, len))
+			continue;
+
+		memcpy(out + left, pair, sizeof(*pair) + len);
+		left += sizeof(*pair) + len;
+	}
+
+	*pairs = true;
+	return left;
+
+unfiltered:
+	memcpy(out, buf, count);
+	*pairs = false;
+	return count;
+}
+
 /**
  * qcom_rpm_smd_write - write @buf to @type:@id
  * @rpm:	rpm handle
@@ -106,6 +221,8 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 		u8 payload[];
 	} *pkt;
 	size_t size = sizeof(*pkt) + count;
+	size_t pos;
+	bool pairs;
 
 	/* SMD packets to the RPM may not exceed 256 bytes */
 	if (WARN_ON(size >= 256))
@@ -117,6 +234,14 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 
 	mutex_lock(&rpm->lock);
 
+	count = qcom_rpm_kvp_filter(rpm, state, type, id, buf, count,
+				    pkt->payload, &pairs);
+	if (!count) {
+		ret = 0;
+		goto out;
+	}
+	size = sizeof(*pkt) + count;
+
 	pkt->hdr.service_type = cpu_to_le32(RPM_SERVICE_TYPE_REQUEST);
 	pkt->hdr.length = cpu_to_le32(sizeof(struct qcom_rpm_request) + count);
 
@@ -125,17 +250,21 @@ int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,
 	pkt->req.type = cpu_to_le32(type);
 	pkt->req.id = cpu_to_le32(id);
 	pkt->req.data_len = cpu_to_le32(count);
-	memcpy(pkt->payload, buf, count);
 
 	ret = rpmsg_send(rpm->rpm_channel, pkt, size);
-	if (ret)
-		goto out;
+	if (!ret) {
+		left = wait_for_completion_timeout(&rpm->ack,
+						   RPM_REQUEST_TIMEOUT);
+		ret = left ? rpm->ack_status : -ETIMEDOUT;
+	}
 
-	left = wait_for_completion_timeout(&rpm->ack, RPM_REQUEST_TIMEOUT);
-	if (!left)
-		ret = -ETIMEDOUT;
-	else
-		ret = rpm->ack_status;
+	/* A request that failed may have been taken or not: send it again */
+	for (pos = 0; pairs && pos < count;) {
+		const struct qcom_rpm_kvp_hdr *pair = (void *)pkt->payload + pos;
+
+		qcom_rpm_kvp_update(rpm, state, type, id, pair, !ret);
+		pos += sizeof(*pair) + le32_to_cpu(pair->nbytes);
+	}
 
 out:
 	kfree(pkt);
@@ -202,6 +331,7 @@ static int qcom_smd_rpm_probe(struct rpmsg_device *rpdev)
 
 	mutex_init(&rpm->lock);
 	init_completion(&rpm->ack);
+	hash_init(rpm->kvps);
 
 	rpm->dev = &rpdev->dev;
 	rpm->rpm_channel = rpdev->ept;
@@ -212,7 +342,17 @@ static int qcom_smd_rpm_probe(struct rpmsg_device *rpdev)
 
 static void qcom_smd_rpm_remove(struct rpmsg_device *rpdev)
 {
+	struct qcom_smd_rpm *rpm = dev_get_drvdata(&rpdev->dev);
+	struct qcom_rpm_kvp *kvp;
+	struct hlist_node *tmp;
+	int bkt;
+
 	of_platform_depopulate(&rpdev->dev);
+
+	hash_for_each_safe(rpm->kvps, bkt, tmp, kvp, node) {
+		hash_del(&kvp->node);
+		kfree(kvp);
+	}
 }
 
 static const struct of_device_id qcom_smd_rpm_of_match[] = {
