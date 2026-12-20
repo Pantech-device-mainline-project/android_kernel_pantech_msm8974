@@ -13,9 +13,8 @@
 #include "msm_vb2.h"
 
 static int msm_vb2_queue_setup(struct vb2_queue *q,
-	const struct v4l2_format *fmt,
 	unsigned int *num_buffers, unsigned int *num_planes,
-	unsigned int sizes[], void *alloc_ctxs[])
+	unsigned int sizes[], struct device *alloc_devs[])
 {
 	int i;
 	struct msm_v4l2_format_data *data = q->drv_priv;
@@ -46,7 +45,7 @@ int msm_vb2_buf_init(struct vb2_buffer *vb)
 		pr_err("%s: Couldn't find stream\n", __func__);
 		return -EINVAL;
 	}
-	msm_vb2_buf = container_of(vb, struct msm_vb2_buffer, vb2_buf);
+	msm_vb2_buf = container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 	msm_vb2_buf->in_freeq = 0;
 
 	return 0;
@@ -58,7 +57,7 @@ static void msm_vb2_buf_queue(struct vb2_buffer *vb)
 	struct msm_stream *stream;
 	unsigned long flags;
 
-	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_buf);
+	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 
 	if (!msm_vb2) {
 		pr_err("%s:%d] vb2_buf NULL", __func__, __LINE__);
@@ -76,24 +75,24 @@ static void msm_vb2_buf_queue(struct vb2_buffer *vb)
 	spin_unlock_irqrestore(&stream->stream_lock, flags);
 }
 
-static int msm_vb2_buf_finish(struct vb2_buffer *vb)
+static void msm_vb2_buf_finish(struct vb2_buffer *vb)
 {
 	struct msm_vb2_buffer *msm_vb2;
 	struct msm_stream *stream;
 	unsigned long flags;
 	struct msm_vb2_buffer *msm_vb2_entry, *temp;
 
-	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_buf);
+	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 
 	if (!msm_vb2) {
 		pr_err("%s:%d] vb2_buf NULL", __func__, __LINE__);
-		return -EINVAL;
+		return;
 	}
 
 	stream = msm_get_stream_from_vb2q(vb->vb2_queue);
 	if (!stream) {
 		pr_err("%s:%d] NULL stream", __func__, __LINE__);
-		return -EINVAL;
+		return;
 	}
 
 	spin_lock_irqsave(&stream->stream_lock, flags);
@@ -105,7 +104,6 @@ static int msm_vb2_buf_finish(struct vb2_buffer *vb)
 		}
 	}
 	spin_unlock_irqrestore(&stream->stream_lock, flags);
-	return 0;
 }
 
 static void msm_vb2_buf_cleanup(struct vb2_buffer *vb)
@@ -114,7 +112,7 @@ static void msm_vb2_buf_cleanup(struct vb2_buffer *vb)
 	struct msm_stream *stream;
 	unsigned long flags;
 
-	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_buf);
+	msm_vb2 = container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 
 	if (!msm_vb2) {
 		pr_err("%s:%d] vb2 NULL", __func__, __LINE__);
@@ -132,12 +130,38 @@ static void msm_vb2_buf_cleanup(struct vb2_buffer *vb)
 	spin_unlock_irqrestore(&stream->stream_lock, flags);
 }
 
+/*
+ * The core wants every buffer back by the end of stop_streaming. Those the
+ * stream still holds go back as errors, which the core did itself before.
+ */
+static void msm_vb2_stop_streaming(struct vb2_queue *q)
+{
+	struct msm_vb2_buffer *msm_vb2, *temp;
+	struct msm_stream *stream;
+	unsigned long flags;
+
+	stream = msm_get_stream_from_vb2q(q);
+	if (!stream)
+		return;
+
+	spin_lock_irqsave(&stream->stream_lock, flags);
+	list_for_each_entry_safe(msm_vb2, temp, &stream->queued_list, list) {
+		struct vb2_buffer *vb = &msm_vb2->vb2_v4l2_buf.vb2_buf;
+
+		list_del_init(&msm_vb2->list);
+		if (vb->state == VB2_BUF_STATE_ACTIVE)
+			vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
+	}
+	spin_unlock_irqrestore(&stream->stream_lock, flags);
+}
+
 static struct vb2_ops msm_vb2_get_q_op = {
 	.queue_setup	= msm_vb2_queue_setup,
 	.buf_init	= msm_vb2_buf_init,
 	.buf_queue	= msm_vb2_buf_queue,
 	.buf_cleanup	= msm_vb2_buf_cleanup,
 	.buf_finish	= msm_vb2_buf_finish,
+	.stop_streaming	= msm_vb2_stop_streaming,
 };
 
 
@@ -146,8 +170,8 @@ struct vb2_ops *msm_vb2_get_q_ops(void)
 	return &msm_vb2_get_q_op;
 }
 
-static void *msm_vb2_dma_contig_get_userptr(void *alloc_ctx,
-	unsigned long vaddr, unsigned long size, int write)
+static void *msm_vb2_dma_contig_get_userptr(struct vb2_buffer *vb,
+	struct device *alloc_ctx, unsigned long vaddr, unsigned long size)
 {
 	struct msm_vb2_private_data *priv;
 	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
@@ -200,7 +224,7 @@ static struct vb2_buffer *msm_vb2_get_buf(int session_id,
 	}
 
 	list_for_each_entry(msm_vb2, &(stream->queued_list), list) {
-		vb2_buf = &(msm_vb2->vb2_buf);
+		vb2_buf = &(msm_vb2->vb2_v4l2_buf.vb2_buf);
 		if (vb2_buf->state != VB2_BUF_STATE_ACTIVE)
 			continue;
 
@@ -231,7 +255,7 @@ static int msm_vb2_put_buf(struct vb2_buffer *vb, int session_id,
 	spin_lock_irqsave(&stream->stream_lock, flags);
 	if (vb) {
 		msm_vb2 =
-			container_of(vb, struct msm_vb2_buffer, vb2_buf);
+			container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 		if (msm_vb2->in_freeq) {
 			msm_vb2->in_freeq = 0;
 			rc = 0;
@@ -259,7 +283,7 @@ static int msm_vb2_buf_done(struct vb2_buffer *vb, int session_id,
 	spin_lock_irqsave(&stream->stream_lock, flags);
 	if (vb) {
 		msm_vb2 =
-			container_of(vb, struct msm_vb2_buffer, vb2_buf);
+			container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 		/* put buf before buf done */
 		if (msm_vb2->in_freeq) {
 			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);

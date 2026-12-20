@@ -1277,9 +1277,10 @@ static int msm_vfe40_get_platform_data(struct vfe_device *vfe_dev)
 
 	vfe_dev->iommu_ctx[0] = msm_iommu_get_ctx("vfe0");
 	vfe_dev->iommu_ctx[1] = msm_iommu_get_ctx("vfe1");
-	if (!vfe_dev->iommu_ctx[0] || !vfe_dev->iommu_ctx[1]) {
+	if (IS_ERR_OR_NULL(vfe_dev->iommu_ctx[0]) ||
+	    IS_ERR_OR_NULL(vfe_dev->iommu_ctx[1])) {
 		pr_err("%s: cannot get iommu_ctx\n", __func__);
-		rc = -ENODEV;
+		rc = -EPROBE_DEFER;
 		goto vfe_no_resource;
 	}
 

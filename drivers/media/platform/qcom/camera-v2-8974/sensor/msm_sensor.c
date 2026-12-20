@@ -1957,7 +1957,6 @@ static struct v4l2_subdev_core_ops msm_sensor_subdev_core_ops = {
 };
 
 static struct v4l2_subdev_video_ops msm_sensor_subdev_video_ops = {
-	.enum_mbus_fmt = msm_sensor_v4l2_enum_fmt,
 };
 
 static struct v4l2_subdev_ops msm_sensor_subdev_ops = {
@@ -1994,7 +1993,8 @@ static struct msm_camera_i2c_fn_t msm_sensor_qup_func_tbl = {
 		msm_camera_qup_i2c_write_table_w_microdelay,
 };
 
-int32_t msm_sensor_platform_probe(struct platform_device *pdev, void *data)
+static int32_t __msm_sensor_platform_probe(struct platform_device *pdev,
+	void *data)
 {
 	int32_t rc = 0;
 	struct msm_sensor_ctrl_t *s_ctrl =
@@ -2070,7 +2070,7 @@ int32_t msm_sensor_platform_probe(struct platform_device *pdev, void *data)
 	v4l2_set_subdevdata(&s_ctrl->msm_sd.sd, pdev);
 	s_ctrl->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	media_entity_init(&s_ctrl->msm_sd.sd.entity, 0, NULL, 0);
-	s_ctrl->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	s_ctrl->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	s_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_SENSOR;
 	s_ctrl->msm_sd.sd.entity.name =
 		s_ctrl->msm_sd.sd.name;
@@ -2084,6 +2084,16 @@ int32_t msm_sensor_platform_probe(struct platform_device *pdev, void *data)
 
 	s_ctrl->func_tbl->sensor_power_down(s_ctrl);
 	CDBG("%s:%d\n", __func__, __LINE__);
+	return rc;
+}
+
+int32_t msm_sensor_platform_probe(struct platform_device *pdev, void *data)
+{
+	int32_t rc;
+
+	mutex_lock(&msm_camera_probe_power_lock);
+	rc = __msm_sensor_platform_probe(pdev, data);
+	mutex_unlock(&msm_camera_probe_power_lock);
 	return rc;
 }
 
@@ -2183,7 +2193,7 @@ int32_t msm_sensor_i2c_probe(struct i2c_client *client,
 	v4l2_set_subdevdata(&s_ctrl->msm_sd.sd, client);
 	s_ctrl->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	media_entity_init(&s_ctrl->msm_sd.sd.entity, 0, NULL, 0);
-	s_ctrl->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	s_ctrl->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	s_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_SENSOR;
 	s_ctrl->msm_sd.sd.entity.name =
 		s_ctrl->msm_sd.sd.name;

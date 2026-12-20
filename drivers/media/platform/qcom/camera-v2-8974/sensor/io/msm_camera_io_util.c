@@ -544,11 +544,13 @@ int msm_camera_request_gpio_table(struct gpio *gpio_tbl, uint8_t size,
 {
 	int rc = 0, i = 0;
 
-	if (!gpio_tbl || !size) {
-		pr_err("%s:%d invalid gpio_tbl %pK / size %d\n", __func__,
-			__LINE__, gpio_tbl, size);
-		return -EINVAL;
-	}
+	/*
+	 * The pins of the MCLKs and of the CCI take their functions from
+	 * pinctrl now, as requesting them as GPIOs would mux them as GPIOs:
+	 * a device may have no GPIO left to request.
+	 */
+	if (!gpio_tbl || !size)
+		return 0;
 	for (i = 0; i < size; i++) {
 		CDBG("%s:%d i %d, gpio %d dir %ld\n", __func__, __LINE__, i,
 			gpio_tbl[i].gpio, gpio_tbl[i].flags);

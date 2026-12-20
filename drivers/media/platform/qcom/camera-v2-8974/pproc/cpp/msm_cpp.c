@@ -149,7 +149,7 @@ static struct msm_cam_clk_info cpp_clk_info[] = {
 };
 static int msm_cpp_notify_frame_done(struct cpp_device *cpp_dev);
 static void cpp_load_fw(struct cpp_device *cpp_dev, char *fw_name_bin);
-static void cpp_timer_callback(unsigned long data);
+static void cpp_timer_callback(struct timer_list *t);
 
 uint8_t induce_error;
 static int msm_cpp_enable_debugfs(struct cpp_device *cpp_dev);
@@ -655,11 +655,13 @@ static int cpp_init_hardware(struct cpp_device *cpp_dev)
 			pr_err("Regulator cpp vdd get failed %ld\n",
 				PTR_ERR(cpp_dev->fs_cpp));
 			cpp_dev->fs_cpp = NULL;
+			rc = -ENODEV;
 			goto fs_failed;
 		} else if (regulator_enable(cpp_dev->fs_cpp)) {
 			pr_err("Regulator cpp vdd enable failed\n");
 			regulator_put(cpp_dev->fs_cpp);
 			cpp_dev->fs_cpp = NULL;
+			rc = -ENODEV;
 			goto fs_failed;
 		}
 	}
@@ -738,6 +740,7 @@ remap_failed:
 clk_failed:
 	regulator_disable(cpp_dev->fs_cpp);
 	regulator_put(cpp_dev->fs_cpp);
+	cpp_dev->fs_cpp = NULL;
 fs_failed:
 	msm_isp_update_bandwidth(ISP_CPP, 0, 0);
 	msm_isp_deinit_bandwidth_mgr(ISP_CPP);
@@ -1094,8 +1097,7 @@ void msm_cpp_do_timeout_work(struct work_struct *work)
 	cpp_timers[set_timer_idx].data.processed_frame = this_frame;
 	cpp_timers[set_timer_idx].used = 1;
 	pr_err("ReInstalling cpp_timer %d\n", set_timer_idx);
-	setup_timer(&cpp_timers[set_timer_idx].cpp_timer, cpp_timer_callback,
-		(unsigned long)&cpp_timers[0]);
+	timer_setup(&cpp_timers[set_timer_idx].cpp_timer, cpp_timer_callback, 0);
 	pr_err("Starting timer to fire in %d ms. (jiffies=%lu)\n",
 		CPP_CMD_TIMEOUT_MS, jiffies);
 	ret = mod_timer(&cpp_timers[set_timer_idx].cpp_timer,
@@ -1118,8 +1120,7 @@ void msm_cpp_do_timeout_work(struct work_struct *work)
 		cpp_timers[set_timer_idx].data.processed_frame = second_frame;
 		cpp_timers[set_timer_idx].used = 1;
 		pr_err("ReInstalling cpp_timer %d\n", set_timer_idx);
-		setup_timer(&cpp_timers[set_timer_idx].cpp_timer,
-			cpp_timer_callback, (unsigned long)&cpp_timers[0]);
+		timer_setup(&cpp_timers[set_timer_idx].cpp_timer, cpp_timer_callback, 0);
 		pr_err("Starting timer to fire in %d ms. (jiffies=%lu)\n",
 			CPP_CMD_TIMEOUT_MS, jiffies);
 		ret = mod_timer(&cpp_timers[set_timer_idx].cpp_timer,
@@ -1140,7 +1141,7 @@ void msm_cpp_do_timeout_work(struct work_struct *work)
 	}
 }
 
-void cpp_timer_callback(unsigned long data)
+static void cpp_timer_callback(struct timer_list *t)
 {
 	struct msm_cpp_work_t *work =
 		cpp_timers[set_timer_idx].data.cpp_dev->work;
@@ -1165,8 +1166,7 @@ static int msm_cpp_send_frame_to_hardware(struct cpp_device *cpp_dev,
 		cpp_timers[set_timer_idx].used = 1;
 		/* install timer for cpp timeout */
 		CPP_DBG("Installing cpp_timer %d\n", set_timer_idx);
-		setup_timer(&cpp_timers[set_timer_idx].cpp_timer,
-			cpp_timer_callback, (unsigned long)&cpp_timers[0]);
+		timer_setup(&cpp_timers[set_timer_idx].cpp_timer, cpp_timer_callback, 0);
 		CPP_DBG("Starting timer to fire in %d ms. (jiffies=%lu)\n",
 			CPP_CMD_TIMEOUT_MS, jiffies);
 		ret = mod_timer(&cpp_timers[set_timer_idx].cpp_timer,
@@ -1213,8 +1213,7 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 	unsigned long in_phyaddr, out_phyaddr0, out_phyaddr1;
 	uint16_t num_stripes = 0;
 	struct msm_buf_mngr_info buff_mgr_info;
-	struct msm_cpp_frame_info_t *u_frame_info =
-		(struct msm_cpp_frame_info_t *)ioctl_ptr->ioctl_ptr;
+	int32_t __user *u_status = NULL;
 	int32_t status = 0;
 	int in_fd;
 
@@ -1237,6 +1236,7 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 		rc = -EINVAL;
 		goto ERROR1;
 	}
+	u_status = (int32_t __user *)new_frame->status;
 
 	if ((new_frame->msg_len == 0) ||
 		(new_frame->msg_len > MSM_CPP_MAX_FRAME_LENGTH)) {
@@ -1400,7 +1400,7 @@ static int msm_cpp_cfg(struct cpp_device *cpp_dev,
 
 	ioctl_ptr->trans_code = rc;
 	status = rc;
-	rc = (copy_to_user((void __user *)u_frame_info->status, &status,
+	rc = (copy_to_user(u_status, &status,
 		sizeof(int32_t)) ? -EFAULT : 0);
 	if (rc) {
 		ERR_COPY_FROM_USER();
@@ -1419,7 +1419,7 @@ ERROR1:
 	kfree(new_frame);
 	ioctl_ptr->trans_code = rc;
 	status = rc;
-	if (copy_to_user((void __user *)u_frame_info->status, &status,
+	if (u_status && copy_to_user(u_status, &status,
 		sizeof(int32_t)))
 		pr_err("error cannot copy error\n");
 	return rc;
@@ -1743,7 +1743,7 @@ int msm_cpp_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
 	struct v4l2_event_subscription *sub)
 {
 	CPP_DBG("Called\n");
-	return v4l2_event_subscribe(fh, sub, MAX_CPP_V4l2_EVENTS);
+	return v4l2_event_subscribe(fh, sub, MAX_CPP_V4l2_EVENTS, NULL);
 }
 
 int msm_cpp_unsubscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
@@ -1911,6 +1911,13 @@ static int __devinit cpp_probe(struct platform_device *pdev)
 		goto ERROR2;
 	}
 
+	/* Look the context up first: a deferred probe registers no domain */
+	cpp_dev->iommu_ctx = msm_iommu_get_ctx("cpp");
+	if (IS_ERR_OR_NULL(cpp_dev->iommu_ctx)) {
+		rc = -EPROBE_DEFER;
+		goto ERROR3;
+	}
+
 	cpp_dev->domain_num = cpp_register_domain();
 	if (cpp_dev->domain_num < 0) {
 		pr_err("%s: could not register domain\n", __func__);
@@ -1926,19 +1933,16 @@ static int __devinit cpp_probe(struct platform_device *pdev)
 		goto ERROR3;
 	}
 
-	cpp_dev->iommu_ctx = msm_iommu_get_ctx("cpp");
-	if (IS_ERR(cpp_dev->iommu_ctx)) {
-		pr_err("%s: cannot get iommu_ctx\n", __func__);
-		rc = -EPROBE_DEFER;
-		goto ERROR3;
-	}
-
 	media_entity_init(&cpp_dev->msm_sd.sd.entity, 0, NULL, 0);
-	cpp_dev->msm_sd.sd.entity.type = MEDIA_ENT_T_V4L2_SUBDEV;
+	cpp_dev->msm_sd.sd.entity.function = MEDIA_ENT_T_V4L2_SUBDEV;
 	cpp_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CPP;
 	cpp_dev->msm_sd.sd.entity.name = pdev->name;
 	cpp_dev->msm_sd.close_seq = MSM_SD_CLOSE_3RD_CATEGORY;
-	msm_sd_register(&cpp_dev->msm_sd);
+	rc = msm_sd_register(&cpp_dev->msm_sd);
+	if (rc < 0) {
+		pr_err("%s: msm_sd_register failed %d\n", __func__, rc);
+		goto ERROR3;
+	}
 	msm_cpp_v4l2_subdev_fops.owner = v4l2_subdev_fops.owner;
 	msm_cpp_v4l2_subdev_fops.open = v4l2_subdev_fops.open;
 	msm_cpp_v4l2_subdev_fops.unlocked_ioctl = msm_cpp_subdev_fops_ioctl;
@@ -1948,7 +1952,13 @@ static int __devinit cpp_probe(struct platform_device *pdev)
 	cpp_dev->msm_sd.sd.devnode->fops = &msm_cpp_v4l2_subdev_fops;
 	cpp_dev->msm_sd.sd.entity.revision = cpp_dev->msm_sd.sd.devnode->num;
 	cpp_dev->state = CPP_STATE_BOOT;
-	cpp_init_hardware(cpp_dev);
+	/* The registers below are only there with the CPP powered */
+	rc = cpp_init_hardware(cpp_dev);
+	if (rc < 0) {
+		pr_err("%s: cpp_init_hardware failed %d\n", __func__, rc);
+		msm_sd_unregister(&cpp_dev->msm_sd);
+		goto ERROR3;
+	}
 	iommu_attach_device(cpp_dev->domain, cpp_dev->iommu_ctx);
 
 	msm_camera_io_w(0x0, cpp_dev->base +
@@ -2022,10 +2032,16 @@ static int cpp_device_remove(struct platform_device *dev)
 	return 0;
 }
 
+static void cpp_device_remove_void(struct platform_device *dev)
+{
+	cpp_device_remove(dev);
+}
+
 static struct platform_driver cpp_driver = {
 	.probe = cpp_probe,
-	.remove = cpp_device_remove,
+	.remove = cpp_device_remove_void,
 	.driver = {
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 		.name = MSM_CPP_DRV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = msm_cpp_dt_match,
