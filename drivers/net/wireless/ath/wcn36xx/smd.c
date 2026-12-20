@@ -21,6 +21,7 @@
 #include <linux/firmware.h>
 #include <linux/bitops.h>
 #include <linux/rpmsg.h>
+#include <net/addrconf.h>
 #include "smd.h"
 #include "firmware.h"
 
@@ -2954,13 +2955,17 @@ out:
 }
 
 #if IS_ENABLED(CONFIG_IPV6)
-int wcn36xx_smd_ipv6_ns_offload(struct wcn36xx *wcn, struct ieee80211_vif *vif,
-				bool enable)
+static int wcn36xx_smd_ipv6_ns_offload_slot(struct wcn36xx *wcn,
+					    struct ieee80211_vif *vif,
+					    u32 slot,
+					    const struct in6_addr *addr,
+					    u8 enable)
 {
 	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
 	struct wcn36xx_hal_host_offload_req_msg msg_body;
 	struct wcn36xx_hal_ns_offload_params *ns_params;
 	struct wcn36xx_hal_host_offload_req *ho_params;
+	struct in6_addr solicited;
 	int ret;
 
 	mutex_lock(&wcn->hal_mutex);
@@ -2970,42 +2975,84 @@ int wcn36xx_smd_ipv6_ns_offload(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 	ns_params = &msg_body.ns_offload_params;
 
 	ho_params->offload_type = WCN36XX_HAL_IPV6_NS_OFFLOAD;
-	if (enable) {
-		ho_params->enable =
-			WCN36XX_HAL_OFFLOAD_NS_AND_MCAST_FILTER_ENABLE;
-		if (vif_priv->num_target_ipv6_addrs) {
-			memcpy(&ho_params->u,
-			       &vif_priv->target_ipv6_addrs[0].in6_u,
-			       sizeof(struct in6_addr));
-			memcpy(&ns_params->target_ipv6_addr1,
-			       &vif_priv->target_ipv6_addrs[0].in6_u,
-			       sizeof(struct in6_addr));
-			ns_params->target_ipv6_addr1_valid = 1;
-		}
-		if (vif_priv->num_target_ipv6_addrs > 1) {
-			memcpy(&ns_params->target_ipv6_addr2,
-			       &vif_priv->target_ipv6_addrs[1].in6_u,
-			       sizeof(struct in6_addr));
-			ns_params->target_ipv6_addr2_valid = 1;
-		}
+	ho_params->enable = enable;
+	if (addr) {
+		/*
+		 * A slot answers for one address: the firmware is given the
+		 * solicited-node address the solicitations for it are sent to
+		 * along with it.
+		 */
+		addrconf_addr_solict_mult(addr, &solicited);
+		memcpy(ho_params->u.host_ipv6_addr, addr, sizeof(*addr));
+		memcpy(ns_params->self_ipv6_addr, &solicited,
+		       sizeof(solicited));
+		memcpy(ns_params->target_ipv6_addr1, addr, sizeof(*addr));
+		ns_params->target_ipv6_addr1_valid = 1;
 	}
 	memcpy(&ns_params->self_addr, vif->addr, ETH_ALEN);
 	ns_params->bss_index = vif_priv->bss_index;
+	ns_params->slot_index = slot;
 
 	PREPARE_HAL_BUF(wcn->hal_buf, msg_body);
 
 	ret = wcn36xx_smd_send_and_wait(wcn, msg_body.header.len);
 	if (ret) {
-		wcn36xx_err("Sending host_offload_arp failed\n");
+		wcn36xx_err("Sending host_offload_ns failed\n");
 		goto out;
 	}
 	ret = wcn36xx_smd_rsp_status_check(wcn->hal_buf, wcn->hal_rsp_len);
 	if (ret) {
-		wcn36xx_err("host_offload_arp failed err=%d\n", ret);
+		wcn36xx_err("host_offload_ns slot %u failed err=%d\n", slot,
+			    ret);
 		goto out;
 	}
 out:
 	mutex_unlock(&wcn->hal_mutex);
+	return ret;
+}
+
+int wcn36xx_smd_ipv6_ns_offload(struct wcn36xx *wcn, struct ieee80211_vif *vif,
+				bool enable)
+{
+	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+	int ret = 0;
+	int err;
+	int i;
+
+	if (!enable) {
+		for (i = 0; i < vif_priv->num_ns_offload_slots; i++) {
+			err = wcn36xx_smd_ipv6_ns_offload_slot(wcn, vif, i, NULL,
+						WCN36XX_HAL_OFFLOAD_DISABLE);
+			if (err && !ret)
+				ret = err;
+		}
+		vif_priv->num_ns_offload_slots = 0;
+
+		return ret;
+	}
+
+	/*
+	 * Without an address there is nothing to answer for, but the offload
+	 * is also what has the other multicast frames dropped.
+	 */
+	if (!vif_priv->num_target_ipv6_addrs) {
+		ret = wcn36xx_smd_ipv6_ns_offload_slot(wcn, vif, 0, NULL,
+				WCN36XX_HAL_OFFLOAD_NS_AND_MCAST_FILTER_ENABLE);
+		if (!ret)
+			vif_priv->num_ns_offload_slots = 1;
+
+		return ret;
+	}
+
+	for (i = 0; i < vif_priv->num_target_ipv6_addrs; i++) {
+		ret = wcn36xx_smd_ipv6_ns_offload_slot(wcn, vif, i,
+				&vif_priv->target_ipv6_addrs[i],
+				WCN36XX_HAL_OFFLOAD_NS_AND_MCAST_FILTER_ENABLE);
+		if (ret)
+			break;
+		vif_priv->num_ns_offload_slots = i + 1;
+	}
+
 	return ret;
 }
 #else

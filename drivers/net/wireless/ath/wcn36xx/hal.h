@@ -3523,7 +3523,8 @@ struct wcn36xx_hal_rem_bcn_filter_req {
 	(WCN36XX_HAL_OFFLOAD_ENABLE | WCN36XX_HAL_OFFLOAD_MCAST_FILTER_ENABLE)
 #define WCN36XX_HAL_OFFLOAD_ARP_AND_BCAST_FILTER_ENABLE	\
 	(WCN36XX_HAL_OFFLOAD_ENABLE | WCN36XX_HAL_OFFLOAD_BCAST_FILTER_ENABLE)
-#define WCN36XX_HAL_IPV6_OFFLOAD_ADDR_MAX		0x02
+/* One address a slot, of which every firmware has four */
+#define WCN36XX_HAL_IPV6_OFFLOAD_ADDR_MAX		0x04
 
 struct wcn36xx_hal_ns_offload_params {
 	u8 src_ipv6_addr[WCN36XX_HAL_IPV6_ADDR_LEN];
@@ -3542,9 +3543,10 @@ struct wcn36xx_hal_ns_offload_params {
 	/* make it DWORD aligned */
 	u8 reserved2;
 
+	u8 bss_index;
+
 	/* slot index for this offload */
 	u32 slot_index;
-	u8 bss_index;
 } __packed;
 
 struct wcn36xx_hal_host_offload_req {
