@@ -354,8 +354,21 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 	mutex_lock(&node->ep_lock);
 	if (!node->hello_sent && type != QRTR_TYPE_HELLO) {
 		mutex_unlock(&node->ep_lock);
-		kfree_skb(skb);
-		return -EAGAIN;
+
+		/* The HELLO of the remote may be handled before the work that
+		 * sends ours has run. The name server answers it with the list
+		 * of local servers, once: dropping that list leaves the remote
+		 * without any service of this node. Send our HELLO now instead
+		 * of waiting for the work.
+		 */
+		flush_delayed_work(&node->say_hello);
+
+		mutex_lock(&node->ep_lock);
+		if (!node->hello_sent) {
+			mutex_unlock(&node->ep_lock);
+			kfree_skb(skb);
+			return -EAGAIN;
+		}
 	}
 	mutex_unlock(&node->ep_lock);
 
