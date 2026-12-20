@@ -193,6 +193,17 @@
 	status = "okay";
 };
 
+/* The modem */
+&remoteproc_mss {
+	firmware-name = "image/mba.b00", "image/modem.mdt";
+
+	mss-supply = <&pm8841_s3>;
+	mx-supply = <&pm8841_s1>;
+	pll-supply = <&pm8941_l12>;
+
+	status = "okay";
+};
+
 /* Wi-Fi, Bluetooth and FM of the WCN3680, through the Pronto */
 &pronto {
 	/* The MX voltage of v2, 1.2875 V, is out of the range of pm8841_s1 */
