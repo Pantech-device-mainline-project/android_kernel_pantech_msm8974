@@ -1371,6 +1371,23 @@ static void venc_vb2_buf_queue(struct vb2_buffer *vb)
 
 	mutex_lock(&inst->lock);
 
+	/*
+	 * The firmware reported the end of the stream while it held no
+	 * capture buffer to report it with: this one takes its place.
+	 */
+	if (inst->next_buf_last && V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
+	    inst->enc_state == VENUS_ENC_STATE_DRAIN) {
+		inst->next_buf_last = false;
+		inst->enc_state = VENUS_ENC_STATE_STOPPED;
+		vbuf->flags |= V4L2_BUF_FLAG_LAST;
+		vbuf->sequence = inst->sequence_cap++;
+		vbuf->field = V4L2_FIELD_NONE;
+		vb2_set_plane_payload(vb, 0, 0);
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_DONE);
+		mutex_unlock(&inst->lock);
+		return;
+	}
+
 	if (inst->enc_state == VENUS_ENC_STATE_STOPPED) {
 		vbuf->sequence = inst->sequence_cap++;
 		vbuf->field = V4L2_FIELD_NONE;
@@ -1423,8 +1440,19 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 
 	vbuf = venus_helper_find_buf(inst, type, tag);
-	if (!vbuf)
+	if (!vbuf) {
+		/*
+		 * The 3xx firmware answers the empty buffer of the stop
+		 * command with an empty capture buffer of its own, at no
+		 * address, when it holds none of ours. Hand the end of the
+		 * stream to the next capture buffer the client queues.
+		 */
+		if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    (flags & V4L2_BUF_FLAG_LAST) && !bytesused &&
+		    inst->enc_state == VENUS_ENC_STATE_DRAIN)
+			inst->next_buf_last = true;
 		return;
+	}
 
 	vbuf->flags = flags;
 
