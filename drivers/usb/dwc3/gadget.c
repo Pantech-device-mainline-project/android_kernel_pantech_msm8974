@@ -2759,6 +2759,8 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
 	unsigned long flags;
 	int ret;
 
+	__pm_relax(dwc->gadget_ws);
+
 	spin_lock_irqsave(&dwc->lock, flags);
 	if (!dwc->pullups_connected) {
 		spin_unlock_irqrestore(&dwc->lock, flags);
@@ -4196,6 +4198,7 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	int			reg;
 
 	dwc->suspended = false;
+	__pm_relax(dwc->gadget_ws);
 
 	dwc3_gadget_set_link_state(dwc, DWC3_LINK_STATE_RX_DET);
 
@@ -4226,6 +4229,14 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 
 static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 {
+	/*
+	 * A host is there. Stay awake for as long as it is and as it does not
+	 * suspend the bus, as the USB drivers of the vendor kernels do: a
+	 * system that suspends drops the link, and with it adb and MTP,
+	 * every time the screen goes off.
+	 */
+	__pm_stay_awake(dwc->gadget_ws);
+
 	u32			reg;
 
 	dwc->suspended = false;
@@ -4455,6 +4466,7 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 static void dwc3_gadget_wakeup_interrupt(struct dwc3 *dwc, unsigned int evtinfo)
 {
 	dwc->suspended = false;
+	__pm_stay_awake(dwc->gadget_ws);
 
 	/*
 	 * TODO take core out of low power mode when that's
@@ -4556,6 +4568,7 @@ static void dwc3_gadget_linksts_change_interrupt(struct dwc3 *dwc,
 			dwc3_gadget_enable_linksts_evts(dwc, false);
 			dwc3_resume_gadget(dwc);
 			dwc->suspended = false;
+			__pm_stay_awake(dwc->gadget_ws);
 		}
 		break;
 	case DWC3_LINK_STATE_U1:
@@ -4597,6 +4610,8 @@ static void dwc3_gadget_suspend_interrupt(struct dwc3 *dwc,
 	if (!dwc->suspended && next == DWC3_LINK_STATE_U3) {
 		dwc->suspended = true;
 		dwc3_suspend_gadget(dwc);
+		/* The host sleeps, or the cable is gone: so may we */
+		__pm_relax(dwc->gadget_ws);
 	}
 
 	dwc->link_state = next;
@@ -4929,6 +4944,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 
 	init_completion(&dwc->ep0_in_setup);
 	INIT_WORK(&dwc->err_recovery_work, dwc3_err_recovery_work);
+	/* Without one the calls that hold and release it do nothing */
+	dwc->gadget_ws = wakeup_source_register(dwc->dev, "dwc3-gadget");
 	dwc->gadget = kzalloc_obj(struct usb_gadget);
 	if (!dwc->gadget) {
 		ret = -ENOMEM;
@@ -5028,6 +5045,8 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 	cancel_work_sync(&dwc->err_recovery_work);
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);
+	wakeup_source_unregister(dwc->gadget_ws);
+	dwc->gadget_ws = NULL;
 	dwc3_gadget_free_endpoints(dwc);
 	usb_put_gadget(dwc->gadget);
 	dma_free_coherent(dwc->sysdev, DWC3_BOUNCE_SIZE, dwc->bounce,
