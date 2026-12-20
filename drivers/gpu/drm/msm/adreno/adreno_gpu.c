@@ -413,8 +413,16 @@ int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
 		*value = 0;
 		return 0;
 	case MSM_PARAM_FAULTS:
-		if (vm)
+		/*
+		 * The VM of the GPU is shared by every context where there are
+		 * no per-process page tables, and its count would tell them all
+		 * that they hung: the recovery replays the submits of the
+		 * others, which lose nothing.
+		 */
+		if (vm && vm != gpu->vm)
 			*value = gpu->global_faults + to_msm_vm(vm)->faults;
+		else if (ctx)
+			*value = gpu->global_faults + ctx->faults;
 		else
 			*value = gpu->global_faults;
 		return 0;
