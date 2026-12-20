@@ -97,6 +97,9 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	}
 
 	busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
+	/* The counter starts again from 0 when the GPU is reset or powered up */
+	if (busy_cycles < df->busy_cycles)
+		df->busy_cycles = 0;
 	busy_time = busy_cycles - df->busy_cycles;
 	df->busy_cycles = busy_cycles;
 

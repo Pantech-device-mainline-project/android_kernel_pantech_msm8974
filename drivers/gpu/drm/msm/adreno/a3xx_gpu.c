@@ -23,6 +23,9 @@
 	 A3XX_INT0_CACHE_FLUSH_TS |        \
 	 A3XX_INT0_UCHE_OOB_ACCESS)
 
+#define A3XX_RBBM_CTL_RESET_PWR_CTR1		BIT(1)
+#define A3XX_RBBM_CTL_ENABLE_PWR_CTR1		BIT(17)
+
 extern bool hang_debug;
 
 #define A3XX_VBIF_XIN_HALT_CTRL0_MASK	GENMASK(5, 0)
@@ -469,7 +472,8 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, 0x00030000);
 
 	/* Turn on hang detection - this spews a lot of useful information
-	 * into the RBBM registers on a hang:
+	 * into the RBBM registers on a hang. Downstream waits longer on an
+	 * a330v2, which is clocked higher.
 	 */
 	if (adreno_is_a330v2(adreno_gpu))
 		gpu_write(gpu, REG_A3XX_RBBM_INTERFACE_HANG_INT_CTL, 0x8000ffff);
@@ -504,6 +508,10 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 
 	/* Turn on performance counters: */
 	gpu_write(gpu, REG_A3XX_RBBM_PERFCTR_CTL, 0x01);
+
+	/* The one of the cycles the GPU is busy for, from 0 */
+	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_RESET_PWR_CTR1);
+	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_ENABLE_PWR_CTR1);
 
 	gpu_write(gpu, REG_A3XX_RBBM_INT_0_MASK, A3XX_INT0_MASK);
 
@@ -783,11 +791,43 @@ static struct msm_gpu_state *a3xx_gpu_state_get(struct msm_gpu *gpu)
 	return state;
 }
 
+/*
+ * One OPP at a time, as downstream does to avoid glitches: the RPM, which has
+ * the clock, may never finish a larger step while the GPU is running.
+ */
+static void a3xx_gpu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
+			      bool suspended)
+{
+	const unsigned long target = dev_pm_opp_get_freq(opp);
+	struct device *dev = &gpu->pdev->dev;
+	unsigned long freq;
+
+	/* The resume sets the rate, with the clocks off */
+	if (suspended)
+		return;
+
+	freq = clk_get_rate(gpu->core_clk);
+	while (freq != target) {
+		unsigned long next = freq < target ? freq + 1 : freq - 1;
+		struct dev_pm_opp *step;
+
+		step = freq < target ? dev_pm_opp_find_freq_ceil(dev, &next) :
+				       dev_pm_opp_find_freq_floor(dev, &next);
+		if (IS_ERR(step))
+			return;
+		dev_pm_opp_put(step);
+
+		if (dev_pm_opp_set_rate(dev, next))
+			return;
+		freq = next;
+	}
+}
+
 static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 {
 	u64 busy_cycles;
 
-	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_RBBM_1_LO);
+	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_PWR_1_LO);
 	*out_sample_rate = clk_get_rate(gpu->core_clk);
 
 	return busy_cycles;
@@ -880,6 +920,20 @@ a3xx_create_vm(struct msm_gpu *gpu, struct platform_device *pdev)
 	return vm;
 }
 
+static bool a3xx_opp_has_bw(struct device *dev, unsigned long freq)
+{
+	struct dev_pm_opp *opp = dev_pm_opp_find_freq_exact(dev, freq, true);
+	bool has_bw;
+
+	if (IS_ERR(opp))
+		return false;
+
+	has_bw = dev_pm_opp_get_bw(opp, true, 0);
+	dev_pm_opp_put(opp);
+
+	return has_bw;
+}
+
 static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 {
 	struct a3xx_gpu *a3xx_gpu = NULL;
@@ -941,12 +995,14 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 
 
 	/*
-	 * Set the ICC path to maximum speed for now by multiplying the fastest
-	 * frequency by the bus width (8). We'll want to scale this later on to
-	 * improve battery life.
+	 * Where the OPPs have the bandwidth, the paths are scaled with the
+	 * clock.  Otherwise set the ICC path to maximum speed for now by
+	 * multiplying the fastest frequency by the bus width (8).
 	 */
-	icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
-	icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	if (!a3xx_opp_has_bw(&pdev->dev, gpu->fast_rate)) {
+		icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+		icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+	}
 
 	return gpu;
 
@@ -973,6 +1029,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.show = adreno_show,
 #endif
 		.gpu_busy = a3xx_gpu_busy,
+		.gpu_set_freq = a3xx_gpu_set_freq,
 		.gpu_state_get = a3xx_gpu_state_get,
 		.gpu_state_put = adreno_gpu_state_put,
 		.create_vm = a3xx_create_vm,
