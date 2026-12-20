@@ -132,6 +132,11 @@
 	};
 };
 
+&venus {
+	firmware-name = "venus.mbn";
+	status = "okay";
+};
+
 &gpu {
 	status = "okay";
 };
