@@ -2170,7 +2170,7 @@ static struct clk_branch mmss_s0_axi_clk = {
 			},
 			.num_parents = 1,
 			.ops = &clk_branch2_ops,
-			.flags = CLK_IGNORE_UNUSED,
+			.flags = CLK_IGNORE_UNUSED | CLK_SET_RATE_PARENT,
 		},
 	},
 };
