@@ -99,6 +99,30 @@ static int msm_buf_mngr_put_buf(struct msm_buf_mngr_device *buf_mngr_dev,
 	return ret;
 }
 
+/*
+ * The buffers of a queue that stops streaming go back to vb2, which may free
+ * them: forget those the CPP still holds, or a later done or put of the same
+ * index works on a freed buffer
+ */
+void msm_buf_mngr_flush_queue(struct vb2_queue *q)
+{
+	unsigned long flags;
+	struct msm_get_bufs *bufs, *save;
+
+	if (!msm_buf_mngr_dev)
+		return;
+
+	spin_lock_irqsave(&msm_buf_mngr_dev->buf_q_spinlock, flags);
+	list_for_each_entry_safe(bufs, save, &msm_buf_mngr_dev->buf_qhead,
+		entry) {
+		if (bufs->vb2_buf->vb2_queue == q) {
+			list_del_init(&bufs->entry);
+			kfree(bufs);
+		}
+	}
+	spin_unlock_irqrestore(&msm_buf_mngr_dev->buf_q_spinlock, flags);
+}
+
 static long msm_buf_mngr_subdev_ioctl(struct v4l2_subdev *sd,
 	unsigned int cmd, void *arg)
 {
