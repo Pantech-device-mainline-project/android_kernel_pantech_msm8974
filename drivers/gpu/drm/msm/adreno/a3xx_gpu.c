@@ -111,6 +111,229 @@ static bool a3xx_me_init(struct msm_gpu *gpu)
 	return a3xx_idle(gpu);
 }
 
+#define PKT0(reg, cnt)	(CP_TYPE0_PKT | (((cnt) - 1) << 16) | (reg))
+#define PKT3(op, cnt)	(CP_TYPE3_PKT | (((cnt) - 1) << 16) | ((op) << 8))
+
+/*
+ * A dummy compute job that the downstream driver runs on every a3xx after the
+ * GPU was powered up, as a workaround for a corruption of the shaders. It is
+ * the same as downstream, apart from RB_GMEM_BASE_ADDR, which that clears.
+ */
+static const u32 a3xx_pwron_fixup_cmds[] = {
+	/* UCHE */
+	PKT0(0x0ea0, 2),
+	0x00000000, 0x90000000,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	PKT3(CP_REG_RMW, 3),
+	0x00000010, 0xfffcffff, 0x00010000,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	/* HLSQ */
+	PKT0(0x2200, 1),
+	0x1e000150,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	PKT3(CP_SET_CONSTANT, 2),
+	0x00040200, 0x1e000150,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	/* HLSQ */
+	PKT0(0x2200, 8),
+	0x1e000150, 0x00000040, 0x80000000, 0x00000000, 0x00000001,
+	0x0d001002, 0x00000000, 0x00000000,
+	PKT0(0x220a, 9),
+	0x00401101, 0x00000400, 0x00000000, 0x00000001, 0x00000000,
+	0x00000001, 0x00000000, 0x00000000, 0x00000000,
+	PKT0(0x2214, 4),
+	0x00000000, 0x00000010, 0x00000001, 0x00000001,
+	PKT0(0x221a, 1),
+	0x00000000,
+	/* SP */
+	PKT0(0x22c0, 1),
+	0x00040000,
+	PKT0(0x22c4, 11),
+	0x0000000a, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000,
+	PKT0(0x22d0, 9),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000004, 0x04008001, 0x00000000, 0x00000000,
+	PKT0(0x22df, 8),
+	0x00000000, 0x0db0400a, 0x00300402, 0x00010000, 0x00000000,
+	0x04008001, 0x00000000, 0x00000000,
+	PKT0(0x22e8, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x22ec, 1),
+	0x00000000,
+	PKT0(0x22f0, 8),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000,
+	PKT0(0x22ff, 1),
+	0x0000000d,
+	/* GRAS */
+	PKT0(0x2040, 1),
+	0x00000000,
+	PKT0(0x2044, 1),
+	0x00000000,
+	PKT0(0x2048, 6),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000,
+	PKT0(0x0ca0, 24),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	PKT0(0x2068, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x206d, 1),
+	0x00000000,
+	PKT0(0x206c, 1),
+	0x00000000,
+	PKT0(0x2070, 1),
+	0x00000000,
+	PKT0(0x2072, 1),
+	0x00000000,
+	PKT0(0x2074, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x207a, 1),
+	0x00000000,
+	PKT0(0x2079, 1),
+	0x00000000,
+	PKT0(0x0c81, 1),
+	0x00000000,
+	PKT0(0x0c88, 4),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	/* RB */
+	PKT0(0x20c0, 5),
+	0x00008000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	PKT0(0x20c8, 1),
+	0x00000000,
+	PKT0(0x20cc, 1),
+	0x00000000,
+	PKT0(0x20d0, 1),
+	0x00000000,
+	PKT0(0x20c5, 1),
+	0x00000000,
+	PKT0(0x20c9, 1),
+	0x00000000,
+	PKT0(0x20cd, 1),
+	0x00000000,
+	PKT0(0x20d1, 1),
+	0x00000000,
+	PKT0(0x20c6, 1),
+	0x00000000,
+	PKT0(0x20ca, 1),
+	0x00000000,
+	PKT0(0x20ce, 1),
+	0x00000000,
+	PKT0(0x20d2, 1),
+	0x00000000,
+	PKT0(0x20c7, 1),
+	0x00000000,
+	PKT0(0x20cb, 1),
+	0x00000000,
+	PKT0(0x20cf, 1),
+	0x00000000,
+	PKT0(0x20d3, 1),
+	0x00000000,
+	PKT0(0x20e4, 12),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000,
+	PKT0(0x2100, 10),
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+	PKT0(0x210c, 1),
+	0x00000000,
+	PKT0(0x210e, 1),
+	0x00000000,
+	PKT0(0x2110, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x2114, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x0cc1, 1),
+	0x00000000,
+	PKT0(0x0cc6, 2),
+	0x00000000, 0x00000000,
+	PKT0(0x0ce0, 1),
+	0x00000000,
+	PKT3(CP_LOAD_STATE, 4),
+	0x00700001, 0x00000001, 0x00400000, 0x00000000,
+	PKT3(CP_LOAD_STATE, 4),
+	0x00700002, 0x00000001, 0x00400220, 0x00000000,
+	PKT3(CP_LOAD_STATE, 4),
+	0x00700000, 0x00000001, 0x00000000, 0x00000000,
+	PKT3(CP_LOAD_STATE, 106),
+	0x03700000, 0x00000000, 0x00000000, 0x302cc300, 0x00000000,
+	0x302cc304, 0x00000000, 0x302cc308, 0x00000000, 0x302cc30c,
+	0x00000000, 0x302cc310, 0x00000000, 0x302cc314, 0x00000000,
+	0x302cc318, 0x00000000, 0x302cc31c, 0x00000000, 0x302cc320,
+	0x00000000, 0x302cc324, 0x00000000, 0x302cc328, 0x00000000,
+	0x302cc32c, 0x00000000, 0x302cc330, 0x00000000, 0x302cc334,
+	0x00000000, 0x302cc338, 0x00000000, 0x302cc33c, 0x00000000,
+	0x00000400, 0x00020000, 0x63808003, 0x00060004, 0x63828007,
+	0x000a0008, 0x6384800b, 0x000e000c, 0x6386800f, 0x00120010,
+	0x63888013, 0x00160014, 0x638a8017, 0x001a0018, 0x638c801b,
+	0x001e001c, 0x638e801f, 0x00220020, 0x63908023, 0x00260024,
+	0x63928027, 0x002a0028, 0x6394802b, 0x002e002c, 0x6396802f,
+	0x00320030, 0x63988033, 0x00360034, 0x639a8037, 0x003a0038,
+	0x639c803b, 0x003e003c, 0x639e803f, 0x00000000, 0x00000400,
+	0x00000003, 0x80d60003, 0x00000007, 0x80d60007, 0x0000000b,
+	0x80d6000b, 0x0000000f, 0x80d6000f, 0x00000013, 0x80d60013,
+	0x00000017, 0x80d60017, 0x0000001b, 0x80d6001b, 0x0000001f,
+	0x80d6001f, 0x00000023, 0x80d60023, 0x00000027, 0x80d60027,
+	0x0000002b, 0x80d6002b, 0x0000002f, 0x80d6002f, 0x00000033,
+	0x80d60033, 0x00000037, 0x80d60037, 0x0000003b, 0x80d6003b,
+	0x0000003f, 0x80d6003f, 0x00000000, 0x03000000, 0x00000000,
+	0x00000000,
+	PKT3(CP_RUN_OPENCL, 1),
+	0x00000000,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	/* HLSQ */
+	PKT0(0x2211, 1),
+	0x00000000,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	/* HLSQ */
+	PKT0(0x2200, 1),
+	0x1e000150,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	PKT3(CP_SET_CONSTANT, 2),
+	0x00040200, 0x1e000050,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+	PKT3(CP_REG_RMW, 3),
+	0x00000010, 0xfffcffff, 0x00000000,
+	PKT3(CP_WAIT_FOR_IDLE, 1),
+	0x00000000,
+};
+
+#undef PKT0
+#undef PKT3
+
+static bool a3xx_pwron_fixup(struct msm_gpu *gpu)
+{
+	struct msm_ringbuffer *ring = gpu->rb[0];
+	int i;
+
+	/* It writes registers that are protected */
+	OUT_PKT3(ring, CP_SET_PROTECTED_MODE, 1);
+	OUT_RING(ring, 0);
+
+	for (i = 0; i < ARRAY_SIZE(a3xx_pwron_fixup_cmds); i++)
+		OUT_RING(ring, a3xx_pwron_fixup_cmds[i]);
+
+	OUT_PKT3(ring, CP_SET_PROTECTED_MODE, 1);
+	OUT_RING(ring, 1);
+
+	adreno_flush(gpu, ring, REG_AXXX_CP_RB_WPTR);
+	return a3xx_idle(gpu);
+}
+
 static int a3xx_hw_init(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -119,6 +342,16 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	int i, ret;
 
 	DBG("%s", gpu->name);
+
+	/*
+	 * The power domain goes down some time after the suspend. If the GPU
+	 * is resumed before that it still has its old state, with which the
+	 * next submit may hang: reset it, as downstream does when it finds the
+	 * regulators on.
+	 */
+	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
+	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
+	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
 
 	if (adreno_is_a305(adreno_gpu)) {
 		/* Set up 16 deep read/write request queues: */
@@ -356,7 +589,10 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	/* clear ME_HALT to start micro engine */
 	gpu_write(gpu, REG_AXXX_CP_ME_CNTL, 0);
 
-	return a3xx_me_init(gpu) ? 0 : -EINVAL;
+	if (!a3xx_me_init(gpu))
+		return -EINVAL;
+
+	return a3xx_pwron_fixup(gpu) ? 0 : -EINVAL;
 }
 
 static void a3xx_recover(struct msm_gpu *gpu)
