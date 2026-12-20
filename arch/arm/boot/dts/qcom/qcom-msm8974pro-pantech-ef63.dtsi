@@ -479,3 +479,5 @@
 		bias-disable;
 	};
 };
+
+#include "qcom-msm8974pro-pantech-ef63-audio.dtsi"
