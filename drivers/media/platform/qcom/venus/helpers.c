@@ -1440,6 +1440,18 @@ void venus_helper_acquire_buf_ref(struct vb2_v4l2_buffer *vbuf)
 }
 EXPORT_SYMBOL_GPL(venus_helper_acquire_buf_ref);
 
+void venus_helper_drop_buf_refs(struct venus_inst *inst)
+{
+	struct venus_buffer *buf, *n;
+
+	list_for_each_entry_safe(buf, n, &inst->delayed_process, ref_list)
+		list_del_init(&buf->ref_list);
+
+	list_for_each_entry(buf, &inst->registeredbufs, reg_list)
+		buf->flags &= ~HFI_BUFFERFLAG_READONLY;
+}
+EXPORT_SYMBOL_GPL(venus_helper_drop_buf_refs);
+
 static int is_buf_refed(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
 	struct venus_buffer *buf = to_venus_buffer(vbuf);

@@ -1320,6 +1320,14 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
 
+	/*
+	 * The flush took back every reference the firmware held on the
+	 * capture buffers, and the ones waiting for a reference to go went
+	 * back to the client with the others.
+	 */
+	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+		venus_helper_drop_buf_refs(inst);
+
 	inst->session_error = 0;
 
 	if (ret)
