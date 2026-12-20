@@ -167,6 +167,7 @@ extern const struct rpm_clk_resource aggre2_branch_clk;
 
 int qnoc_probe(struct platform_device *pdev);
 void qnoc_remove(struct platform_device *pdev);
+extern const struct dev_pm_ops qnoc_pm_ops;
 
 bool qcom_icc_rpm_smd_available(void);
 int qcom_icc_rpm_smd_send(int ctx, int rsc_type, int id, u64 val);

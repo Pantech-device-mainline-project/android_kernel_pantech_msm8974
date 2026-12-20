@@ -1590,6 +1590,7 @@ static struct platform_driver msm8974_noc_driver = {
 	.probe = qnoc_probe,
 	.remove = qnoc_remove,
 	.driver = {
+		.pm = pm_sleep_ptr(&qnoc_pm_ops),
 		.name = "qnoc-msm8974",
 		.of_match_table = msm8974_noc_of_match,
 		.sync_state = icc_sync_state,
