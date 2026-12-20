@@ -69,6 +69,14 @@ static void genl_op_unlock(const struct genl_family *family)
 static DEFINE_IDR(genl_fam_idr);
 
 /*
+ * The vendor netmgrd of the Qualcomm devices broadcasts its events to the RIL
+ * on this group, which no family owns.
+ */
+#define GENL_GRP_NETMGR		31
+#define GENL_GRP_NETMGR_BIT \
+	(IS_ENABLED(CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT) ? BIT(GENL_GRP_NETMGR) : 0)
+
+/*
  * Bitmap of multicast groups that are currently in use.
  *
  * To avoid an allocation at boot of just one unsigned long,
@@ -90,7 +98,8 @@ static DEFINE_IDR(genl_fam_idr);
  */
 static unsigned long mc_group_start = 0x3 | BIT(GENL_ID_CTRL) |
 				      BIT(GENL_ID_VFS_DQUOT) |
-				      BIT(GENL_ID_PMCRAID);
+				      BIT(GENL_ID_PMCRAID) |
+				      GENL_GRP_NETMGR_BIT;
 static unsigned long *mc_groups = &mc_group_start;
 static unsigned long mc_groups_longs = 1;
 
@@ -1828,6 +1837,10 @@ static int genl_bind(struct net *net, int group)
 	const struct genl_family *family;
 	unsigned int id;
 	int ret = -ENOENT;
+
+	if (IS_ENABLED(CONFIG_QCOM_BAM_DMUX_RMNET_COMPAT) &&
+	    group == GENL_GRP_NETMGR)
+		return 0;
 
 	down_read(&cb_lock);
 
