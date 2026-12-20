@@ -45,9 +45,20 @@
 extern void secondary_startup_arm(void);
 
 #ifdef CONFIG_HOTPLUG_CPU
+/* The offline cores that qcom_boot_secondary() has called back */
+static struct cpumask qcom_cpu_called;
+
 static void qcom_cpu_die(unsigned int cpu)
 {
-	wfi();
+	/*
+	 * WFI may return at any time, and it does whenever something is
+	 * pending for the core. Only the call of qcom_boot_secondary() may
+	 * take the core back into the kernel: a core that returned unasked
+	 * would run secondary_start_kernel() and mark itself online behind
+	 * the back of the hotplug core.
+	 */
+	while (!cpumask_test_and_clear_cpu(cpu, &qcom_cpu_called))
+		wfi();
 }
 #endif
 
@@ -321,6 +332,11 @@ static int qcom_boot_secondary(unsigned int cpu, int (*func)(unsigned int))
 		ret = func(cpu);
 		if (!ret)
 			per_cpu(cold_boot_done, cpu) = true;
+#ifdef CONFIG_HOTPLUG_CPU
+	} else {
+		/* The core waits in qcom_cpu_die() */
+		cpumask_set_cpu(cpu, &qcom_cpu_called);
+#endif
 	}
 
 	/*
