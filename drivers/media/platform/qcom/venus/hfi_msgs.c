@@ -564,7 +564,9 @@ static void hfi_session_ftb_done(struct venus_core *core,
 		offset = pkt->offset;
 		filled_len = pkt->filled_len;
 		pic_type = pkt->picture_type;
-		output_tag = pkt->output_tag;
+		/* The tag of a message with no buffer is not one of ours */
+		if (pkt->packet_buffer)
+			output_tag = pkt->output_tag;
 		buffer_type = HFI_BUFFER_OUTPUT;
 
 		error = pkt->error_type;
@@ -578,7 +580,9 @@ static void hfi_session_ftb_done(struct venus_core *core,
 		offset = pkt->offset;
 		filled_len = pkt->filled_len;
 		pic_type = pkt->picture_type;
-		output_tag = pkt->output_tag;
+		/* The tag of a message with no buffer is not one of ours */
+		if (pkt->packet_buffer)
+			output_tag = pkt->output_tag;
 
 		if (pkt->stream_id == 0)
 			buffer_type = HFI_BUFFER_OUTPUT;

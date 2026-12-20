@@ -1415,7 +1415,12 @@ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
 	mutex_lock(&inst->lock);
 
 	if (inst->next_buf_last && V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
-	    inst->codec_state == VENUS_DEC_STATE_DRC) {
+	    (inst->codec_state == VENUS_DEC_STATE_DRC ||
+	     inst->codec_state == VENUS_DEC_STATE_DRAIN)) {
+		if (inst->codec_state == VENUS_DEC_STATE_DRAIN) {
+			inst->drain_active = false;
+			inst->codec_state = VENUS_DEC_STATE_STOPPED;
+		}
 		vbuf->flags |= V4L2_BUF_FLAG_LAST;
 		vbuf->sequence = inst->sequence_cap++;
 		vbuf->field = V4L2_FIELD_NONE;
@@ -1460,6 +1465,15 @@ static void vdec_buf_done(struct venus_inst *inst, unsigned int buf_type,
 	vbuf = venus_helper_find_buf(inst, type, tag);
 	if (!vbuf) {
 		venus_helper_change_dpb_owner(inst, vbuf, type, buf_type, tag);
+		/*
+		 * The firmware may report the end of the stream with no
+		 * buffer at all: the next capture buffer the client queues
+		 * carries it.
+		 */
+		if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    (flags & V4L2_BUF_FLAG_LAST) && !bytesused &&
+		    inst->codec_state == VENUS_DEC_STATE_DRAIN)
+			inst->next_buf_last = true;
 		return;
 	}
 
