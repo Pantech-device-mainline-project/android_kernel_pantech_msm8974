@@ -11,6 +11,7 @@
  */
 
 #include "msm_vb2.h"
+#include "../msm_buf_mgr/msm_generic_buf_mgr.h"
 
 static int msm_vb2_queue_setup(struct vb2_queue *q,
 	unsigned int *num_buffers, unsigned int *num_planes,
@@ -71,6 +72,8 @@ static void msm_vb2_buf_queue(struct vb2_buffer *vb)
 	}
 
 	spin_lock_irqsave(&stream->stream_lock, flags);
+	/* a buffer queued by the user is not held by the ISP or the CPP */
+	msm_vb2->in_freeq = 0;
 	list_add_tail(&msm_vb2->list, &stream->queued_list);
 	spin_unlock_irqrestore(&stream->stream_lock, flags);
 }
@@ -149,11 +152,17 @@ static void msm_vb2_stop_streaming(struct vb2_queue *q)
 	if (!stream)
 		return;
 
+	msm_buf_mngr_flush_queue(q);
+
 	spin_lock_irqsave(&stream->stream_lock, flags);
 	list_for_each_entry_safe(msm_vb2, temp, &stream->queued_list, list) {
 		struct vb2_buffer *vb = &msm_vb2->vb2_v4l2_buf.vb2_buf;
 
 		list_del_init(&msm_vb2->list);
+		/* free again for the next streaming: a buffer the ISP or the
+		 * CPP held keeps its user pointer, so buf_init does not run
+		 */
+		msm_vb2->in_freeq = 0;
 		if (vb->state == VB2_BUF_STATE_ACTIVE)
 			vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
 	}

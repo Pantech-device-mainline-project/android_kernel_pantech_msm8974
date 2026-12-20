@@ -37,4 +37,6 @@ struct msm_buf_mngr_device {
 	struct msm_sd_subdev subdev;
 	struct msm_sd_req_vb2_q vb2_ops;
 };
+
+void msm_buf_mngr_flush_queue(struct vb2_queue *q);
 #endif
