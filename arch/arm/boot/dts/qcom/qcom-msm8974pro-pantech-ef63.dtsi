@@ -162,6 +162,42 @@
 	};
 };
 
+&soc {
+	/*
+	 * The micro-USB port is wired to the USB3 core, whose PHYs are set
+	 * up through its QSCRATCH space
+	 */
+	usb3: usb@f9200000 {
+		compatible = "qcom,msm8974-dwc3", "qcom,snps-dwc3";
+		reg = <0xf9200000 0x100000>;
+		clocks = <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
+			 <&gcc GCC_USB30_MASTER_CLK>,
+			 <&gcc GCC_USB30_SLEEP_CLK>,
+			 <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+			 <&rpmcc RPM_SMD_DIFF_CLK>,
+			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>;
+		clock-names = "cfg_noc", "core", "sleep", "mock_utmi", "phy_ref",
+			      "phy_sleep";
+		assigned-clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
+				  <&gcc GCC_USB30_MASTER_CLK>;
+		/* 24 MHz after the branch divider, the period of the core's ref */
+		assigned-clock-rates = <48000000>, <125000000>;
+		snps,ref-clock-period-ns = <41>;
+		interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "dwc_usb3", "hs_phy_irq";
+
+		qcom,hsphy-init = <0x00f19da4>;
+		/* The HS PHY is routed to this core, not to the HS one */
+		qcom,phy-select = <&tcsr 0xb000 1>;
+
+		dr_mode = "otg";
+		extcon = <&usb_id>, <&charger>;
+		vbus-supply = <&usb_otg_vbus>;
+		maximum-speed = "high-speed";
+	};
+};
+
 &blsp1_i2c2 {
 	clock-frequency = <400000>;
 	status = "okay";
@@ -723,6 +759,7 @@
 };
 
 #include "qcom-msm8974pro-pantech-ef63-panel.dtsi"
+#include "qcom-msm8974pro-pantech-ef63-battery.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-leds.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-audio.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-dmb.dtsi"
