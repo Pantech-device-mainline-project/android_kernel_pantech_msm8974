@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Audio of the Pantech VEGA Iron 2 (EF63): the WCD9320 (Taiko) codec on the
+ * SLIMbus of the ADSP, which plays and records through the QDSP6 services.
+ * The codec drives the earpiece, the headset and, through its own class-D
+ * amplifier, the speaker.
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
+
+/* The audio DSP and its APR services */
+&remoteproc_adsp {
+	/* On the modem partition, mounted under the firmware path */
+	firmware-name = "image/adsp.mdt";
+
+	status = "okay";
+
+	smd-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,smd-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				reg = <APR_SVC_ADSP_CORE>;
+				compatible = "qcom,q6core";
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#sound-dai-cells = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#sound-dai-cells = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					/* Playback and capture streams of userspace */
+					dai@0 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+					};
+
+					dai@1 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+					};
+
+					dai@2 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+					};
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+
+			q6mvm: service@9 {
+				compatible = "qcom,q6mvm";
+				reg = <APR_SVC_ADSP_MVM>;
+
+				q6voicedai: dais {
+					compatible = "qcom,q6voice-dais";
+					#sound-dai-cells = <1>;
+				};
+			};
+
+			q6cvs: service@a {
+				compatible = "qcom,q6cvs";
+				reg = <APR_SVC_ADSP_CVS>;
+			};
+
+			q6cvp: service@b {
+				compatible = "qcom,q6cvp";
+				reg = <APR_SVC_ADSP_CVP>;
+			};
+		};
+	};
+};
+
+/ {
+	sound {
+		compatible = "qcom,apq8096-sndcard";
+		model = "ef63-taiko";
+		audio-routing = "RX_BIAS", "MCLK",
+				"LDO_H", "MCLK",
+				"AMIC1", "MIC BIAS1 Internal1",
+				"AMIC2", "MIC BIAS2 External",
+				"AMIC3", "MIC BIAS3 External",
+				"AMIC4", "MIC BIAS4 External";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		/* Voice calls: the modem and the ADSP carry the audio themselves */
+		voicemmode1-dai-link {
+			link-name = "VoiceMMode1";
+
+			cpu {
+				sound-dai = <&q6voicedai VOICEMMODE1>;
+			};
+		};
+
+		volte-dai-link {
+			link-name = "VoLTE";
+
+			cpu {
+				sound-dai = <&q6voicedai VOLTE>;
+			};
+		};
+
+		cs-voice-dai-link {
+			link-name = "CS-Voice";
+
+			cpu {
+				sound-dai = <&q6voicedai CS_VOICE>;
+			};
+		};
+
+		slim-dai-link {
+			link-name = "SLIM Playback";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9320 0>;
+			};
+		};
+
+		slimcap-dai-link {
+			link-name = "SLIM Capture";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9320 1>;
+			};
+		};
+	};
+};
+
+/*
+ * The master clock of the codec: the RPM only gates the XO buffer of the
+ * PM8941 divider 1 (19.2 MHz); the divider itself, at 0x5b00 in the PMIC,
+ * has to halve that to the 9.6 MHz the codec is set up for, as the
+ * "qcom,cxo-div = <2>" of the vendor tree does. It comes out of GPIO 15.
+ */
+&pm8941_0 {
+	pm8941_clk_divs: clock-controller@5b00 {
+		compatible = "qcom,spmi-clkdiv";
+		reg = <0x5b00>;
+		#clock-cells = <1>;
+		qcom,num-clkdivs = <3>;
+		clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
+		clock-names = "xo";
+		clock-output-names = "pm8941_div_clk1", "pm8941_div_clk2",
+				     "pm8941_div_clk3";
+	};
+};
+
+&pm8941_gpios {
+	wcd_mclk_default: wcd-mclk-state {
+		pins = "gpio15";
+		function = "func1";
+		output-high;
+		power-source = <PM8941_GPIO_S3>;
+		bias-disable;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+	};
+};
+
+&slim_msm {
+	status = "okay";
+
+	ngd@1 {
+		reg = <1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		taiko_ifd: tai-ifd@0,0 {
+			compatible = "slim217,a0";
+			reg = <0 0>;
+		};
+
+		wcd9320: codec@1,0 {
+			compatible = "slim217,a0";
+			reg = <1 0>;
+
+			clocks = <&pm8941_clk_divs 1>, <&xo_board>;
+			clock-names = "mclk", "slimbus";
+
+			interrupt-parent = <&tlmm>;
+			interrupts = <72 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "intr1";
+			interrupt-controller;
+			#interrupt-cells = <1>;
+
+			reset-gpios = <&tlmm 63 GPIO_ACTIVE_HIGH>;
+			slim-ifc-dev = <&taiko_ifd>;
+
+			pinctrl-0 = <&wcd_reset_default &wcd_intr_default &wcd_mclk_default>;
+			pinctrl-names = "default";
+
+			vdd-buck-supply = <&pm8941_s2>;
+			vdd-buck-sido-supply = <&pm8941_s2>;
+			vdd-tx-supply = <&pm8941_s3>;
+			vdd-rx-supply = <&pm8941_s3>;
+			vdd-io-supply = <&pm8941_l1>;
+
+			#sound-dai-cells = <1>;
+		};
+	};
+};
+
+&tlmm {
+	wcd_reset_default: wcd-reset-state {
+		pins = "gpio63";
+		function = "gpio";
+		drive-strength = <16>;
+	};
+
+	wcd_intr_default: wcd-intr-state {
+		pins = "gpio72";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+};
