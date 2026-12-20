@@ -54,6 +54,9 @@
 
 #define WCNSS_MAX_PDS			2
 
+/* How long to keep the votes after the start, as downstream */
+#define WCNSS_UNVOTE_DELAY_MS		10000
+
 struct wcnss_data {
 	size_t pmu_offset;
 	size_t spare_offset;
@@ -96,6 +99,9 @@ struct qcom_wcnss {
 	phys_addr_t mem_reloc;
 	void __iomem *mem_region;
 	size_t mem_size;
+
+	struct delayed_work unvote_work;
+	bool voted;
 
 	struct qcom_rproc_subdev smd_subdev;
 	struct qcom_sysmon *sysmon;
@@ -225,6 +231,28 @@ static void wcnss_configure_iris(struct qcom_wcnss *wcnss)
 	msleep(20);
 }
 
+static void wcnss_unvote(struct qcom_wcnss *wcnss)
+{
+	int i;
+
+	mutex_lock(&wcnss->iris_lock);
+	if (wcnss->voted) {
+		qcom_iris_disable(wcnss->iris);
+		regulator_bulk_disable(wcnss->num_vregs, wcnss->vregs);
+		for (i = wcnss->num_pds - 1; i >= 0; i--) {
+			pm_runtime_put(wcnss->pds[i]);
+			dev_pm_genpd_set_performance_state(wcnss->pds[i], 0);
+		}
+		wcnss->voted = false;
+	}
+	mutex_unlock(&wcnss->iris_lock);
+}
+
+static void wcnss_unvote_work(struct work_struct *work)
+{
+	wcnss_unvote(container_of(work, struct qcom_wcnss, unvote_work.work));
+}
+
 static int wcnss_start(struct rproc *rproc)
 {
 	struct qcom_wcnss *wcnss = rproc->priv;
@@ -274,7 +302,17 @@ static int wcnss_start(struct rproc *rproc)
 		goto disable_iris;
 	}
 
-	ret = 0;
+	/*
+	 * The firmware is not done when it says that it is ready: it takes
+	 * some 0.4 s more until it votes for the resources by itself, and the
+	 * watchdog bites if they are gone by then.
+	 */
+	wcnss->voted = true;
+	schedule_delayed_work(&wcnss->unvote_work,
+			      msecs_to_jiffies(WCNSS_UNVOTE_DELAY_MS));
+	mutex_unlock(&wcnss->iris_lock);
+
+	return 0;
 
 disable_iris:
 	qcom_iris_disable(wcnss->iris);
@@ -314,6 +352,9 @@ static int wcnss_stop(struct rproc *rproc)
 	ret = qcom_pas_shutdown(WCNSS_PAS_ID);
 	if (ret)
 		dev_err(wcnss->dev, "failed to shutdown: %d\n", ret);
+
+	cancel_delayed_work_sync(&wcnss->unvote_work);
+	wcnss_unvote(wcnss);
 
 	return ret;
 }
@@ -445,19 +486,15 @@ static int wcnss_init_regulators(struct qcom_wcnss *wcnss,
 {
 	const struct wcnss_vreg_info *info = data->vregs;
 	struct regulator_bulk_data *bulk;
-	size_t i, possible_pds = 0, num_vregs = data->num_vregs;
+	size_t i, num_vregs = data->num_vregs;
 	int ret;
-
-	for (i = 0; i < WCNSS_MAX_PDS; i++)
-		if (data->pd_names[i])
-			possible_pds++;
 
 	/*
 	 * If attaching the power domains suceeded we can skip requesting
 	 * the regulators for the power domains. For old device trees we need to
 	 * reserve extra space to manage them through the regulator interface.
 	 */
-	if (possible_pds >= num_vregs) {
+	if (!data->num_pd_vregs) {
 		/* Do nothing if vregs do not include PD regulators (pronto-v3) */
 	} else if (wcnss->num_pds) {
 		info += wcnss->num_pds;
@@ -590,6 +627,7 @@ static int wcnss_probe(struct platform_device *pdev)
 	init_completion(&wcnss->stop_done);
 
 	mutex_init(&wcnss->iris_lock);
+	INIT_DELAYED_WORK(&wcnss->unvote_work, wcnss_unvote_work);
 
 	mmio = devm_platform_ioremap_resource_byname(pdev, "pmu");
 	if (IS_ERR(mmio))
