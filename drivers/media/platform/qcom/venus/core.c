@@ -24,6 +24,10 @@
 #include <media/v4l2-mem2mem.h>
 #include <media/v4l2-ioctl.h>
 
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+#include <asm/dma-iommu.h>
+#endif
+
 #include "core.h"
 #include "firmware.h"
 #include "pm_helpers.h"
@@ -72,7 +76,8 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	set_bit(0, &core->sys_error);
 	set_bit(0, &core->dump_core);
 	list_for_each_entry(inst, &core->instances, list)
-		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+		if (inst->ops->event_notify)
+			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
 	mutex_unlock(&core->lock);
 
 	disable_irq_nosync(core->irq);
@@ -104,7 +109,9 @@ static void venus_sys_error_handler(struct work_struct *work)
 	core->state = CORE_UNINIT;
 
 	for (i = 0; i < max_attempts; i++) {
-		if (!pm_runtime_active(core->dev_dec) && !pm_runtime_active(core->dev_enc))
+		/* The decoder and encoder are not there yet while probing */
+		if ((!core->dev_dec || !pm_runtime_active(core->dev_dec)) &&
+		    (!core->dev_enc || !pm_runtime_active(core->dev_enc)))
 			break;
 		msleep(10);
 	}
@@ -377,9 +384,63 @@ static int venus_add_dynamic_nodes(struct venus_core *core)
 static void venus_remove_dynamic_nodes(struct venus_core *core) {}
 #endif
 
+#ifdef CONFIG_ARM_DMA_USE_IOMMU
+/*
+ * The 32-bit ARM DMA API has no IOVA allocator to reserve the region from:
+ * give the device a mapping of its own that starts above it instead.
+ */
+static int venus_arm_iommu_attach(struct venus_core *core, u64 start)
+{
+	struct device *dev = core->dev;
+	struct dma_iommu_mapping *mapping;
+	int ret;
+
+	mapping = to_dma_iommu_mapping(dev);
+	if (mapping) {
+		arm_iommu_detach_device(dev);
+		arm_iommu_release_mapping(mapping);
+	}
+
+	mapping = arm_iommu_create_mapping(dev, start,
+					   core->res->dma_mask + 1 - start);
+	if (IS_ERR(mapping))
+		return PTR_ERR(mapping);
+
+	ret = arm_iommu_attach_device(dev, mapping);
+	if (ret) {
+		arm_iommu_release_mapping(mapping);
+		return ret;
+	}
+
+	core->arm_mapping = mapping;
+
+	return 0;
+}
+
+static void venus_arm_iommu_detach(struct venus_core *core)
+{
+	if (!core->arm_mapping)
+		return;
+
+	arm_iommu_detach_device(core->dev);
+	arm_iommu_release_mapping(core->arm_mapping);
+	core->arm_mapping = NULL;
+}
+#else
+static int venus_arm_iommu_attach(struct venus_core *core, u64 start)
+{
+	return -EOPNOTSUPP;
+}
+
+static void venus_arm_iommu_detach(struct venus_core *core) {}
+#endif
+
 static void venus_unreserve_iova_region(struct device *dev, struct dma_iova_state *state)
 {
 	unsigned int i;
+
+	if (!state)
+		return;
 
 	for (i = 0; dma_iova_size(&state[i]); i++)
 		dma_iova_free(dev, &state[i]);
@@ -440,9 +501,24 @@ static int venus_probe(struct platform_device *pdev)
 
 	core->dev = dev;
 
-	core->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(core->base))
-		return PTR_ERR(core->base);
+	/*
+	 * On MSM8974 the IOMMU of Venus sits inside its register space, and
+	 * has the region claimed already: map it without claiming it.
+	 */
+	if (of_device_is_compatible(dev->of_node, "qcom,msm8974-venus")) {
+		struct resource *res = platform_get_resource(pdev,
+							     IORESOURCE_MEM, 0);
+
+		if (!res)
+			return -EINVAL;
+		core->base = devm_ioremap(dev, res->start, resource_size(res));
+		if (!core->base)
+			return -ENOMEM;
+	} else {
+		core->base = devm_platform_ioremap_resource(pdev, 0);
+		if (IS_ERR(core->base))
+			return PTR_ERR(core->base);
+	}
 
 	core->video_path = devm_of_icc_get(dev, "video-mem");
 	if (IS_ERR(core->video_path))
@@ -472,8 +548,13 @@ static int venus_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	ret = venus_reserve_iova_region(dev, &core->iova_state, VENUS_NP_RESERVE_IOVA_START,
-					VENUS_NP_RESERVE_IOVA_SIZE);
+	if (IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU))
+		ret = venus_arm_iommu_attach(core, core->res->cp_start +
+					     core->res->cp_size);
+	else
+		ret = venus_reserve_iova_region(dev, &core->iova_state,
+						VENUS_NP_RESERVE_IOVA_START,
+						VENUS_NP_RESERVE_IOVA_SIZE);
 	if (ret)
 		goto err_core_put;
 
@@ -583,6 +664,7 @@ err_hfi_destroy:
 	hfi_destroy(core);
 err_unresv_iova_region:
 	venus_unreserve_iova_region(dev, core->iova_state);
+	venus_arm_iommu_detach(core);
 err_core_put:
 	if (core->pm_ops->core_put)
 		core->pm_ops->core_put(core);
@@ -621,6 +703,7 @@ static void venus_remove(struct platform_device *pdev)
 	hfi_destroy(core);
 
 	venus_unreserve_iova_region(dev, core->iova_state);
+	venus_arm_iommu_detach(core);
 
 	mutex_destroy(&core->pm_lock);
 	mutex_destroy(&core->lock);
@@ -719,6 +802,51 @@ static const struct dev_pm_ops venus_pm_ops = {
 	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
 				pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
+};
+
+static const struct freq_tbl msm8974_freq_table[] = {
+	{ 1036800, 465000000 },
+	{  783360, 465000000 },
+	{  489600, 266670000 },	/* 1920x1088 @ 60 */
+	{  244800, 133330000 },	/* 1920x1088 @ 30 */
+};
+
+static const struct reg_val msm8974_reg_preset[] = {
+	{ 0x80004, 0x00000001 },
+	{ 0x80070, 0x00011fff },
+	{ 0x80074, 0x000000a4 },
+	{ 0x800a8, 0x00001fff },
+	{ 0x80124, 0x00000003 },
+	{ 0xe0020, 0x05555556 },
+	{ 0xe0024, 0x00000000 },
+};
+
+/*
+ * The secure world keeps the address space of the Venus IOMMU below cp_size
+ * for content protection: the non-secure buffers go above, as downstream.
+ */
+static const struct venus_resources msm8974_res = {
+	.freq_tbl = msm8974_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
+	.reg_tbl = msm8974_reg_preset,
+	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
+	.clks = { "core", "iface", "bus", "mem" },
+	.clks_num = 4,
+	.max_load = 1036800,
+	.hfi_version = HFI_VERSION_1XX,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.cp_start = 0,
+	.cp_size = 0x5dc00000,
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.dma_mask = 0xdcc00000 - 1,
+	.fwname = "venus.mbn",
+	/* The firmware lists HEVC, but fails on a session of it */
+	.dec_codec_blacklist = HFI_VIDEO_CODEC_SPARK | HFI_VIDEO_CODEC_HEVC,
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
 };
 
 static const struct freq_tbl msm8916_freq_table[] = {
@@ -1231,6 +1359,7 @@ static const struct venus_resources qcm2290_res = {
 #endif
 
 static const struct of_device_id venus_dt_match[] = {
+	{ .compatible = "qcom,msm8974-venus", .data = &msm8974_res, },
 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
 	{ .compatible = "qcom,msm8939-venus", .data = &msm8939_res, },
 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },

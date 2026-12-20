@@ -15,6 +15,7 @@
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/sizes.h>
+#include <linux/smp.h>
 #include <linux/soc/qcom/mdt_loader.h>
 
 #include "core.h"
@@ -54,12 +55,61 @@ static void venus_reset_cpu(struct venus_core *core)
 	}
 }
 
+/*
+ * The MSM8974 TZ configures the secure context of the Venus IOMMU in these
+ * calls, and that hangs it, with the calling CPU, when the call comes from
+ * another CPU than CPU0 (see qcom_iommu): make them on CPU0 there.
+ */
+enum venus_tz_op {
+	VENUS_TZ_SET_STATE,
+	VENUS_TZ_AUTH_AND_RESET,
+	VENUS_TZ_PROTECT,
+	VENUS_TZ_SHUTDOWN,
+};
+
+struct venus_tz_call {
+	enum venus_tz_op op;
+	const struct venus_resources *res;
+	u32 arg;
+};
+
+static int venus_tz_call_here(void *data)
+{
+	struct venus_tz_call *call = data;
+	const struct venus_resources *res = call->res;
+
+	switch (call->op) {
+	case VENUS_TZ_SET_STATE:
+		return qcom_pas_set_remote_state(call->arg, 0);
+	case VENUS_TZ_AUTH_AND_RESET:
+		return qcom_pas_auth_and_reset(VENUS_PAS_ID);
+	case VENUS_TZ_PROTECT:
+		return qcom_scm_mem_protect_video_var(res->cp_start, res->cp_size,
+						      res->cp_nonpixel_start,
+						      res->cp_nonpixel_size);
+	case VENUS_TZ_SHUTDOWN:
+		return qcom_pas_shutdown(VENUS_PAS_ID);
+	}
+
+	return -EINVAL;
+}
+
+static int venus_tz_call(struct venus_core *core, enum venus_tz_op op, u32 arg)
+{
+	struct venus_tz_call call = { .op = op, .res = core->res, .arg = arg };
+
+	if (of_device_is_compatible(core->dev->of_node, "qcom,msm8974-venus"))
+		return smp_call_on_cpu(0, venus_tz_call_here, &call, false);
+
+	return venus_tz_call_here(&call);
+}
+
 int venus_set_hw_state(struct venus_core *core, bool resume)
 {
 	int ret;
 
 	if (core->use_tz) {
-		ret = qcom_pas_set_remote_state(resume, 0);
+		ret = venus_tz_call(core, VENUS_TZ_SET_STATE, resume);
 		if (resume && ret == -EINVAL)
 			ret = 0;
 		return ret;
@@ -237,7 +287,7 @@ int venus_boot(struct venus_core *core)
 	core->fw.mem_phys = mem_phys;
 
 	if (core->use_tz)
-		ret = qcom_pas_auth_and_reset(VENUS_PAS_ID);
+		ret = venus_tz_call(core, VENUS_TZ_AUTH_AND_RESET, 0);
 	else
 		ret = venus_boot_no_tz(core, mem_phys, mem_size);
 
@@ -255,12 +305,9 @@ int venus_boot(struct venus_core *core)
 		 * cp_nonpixel_start = venus_sec_non_pixel/virtual-addr-pool[0]
 		 * cp_nonpixel_size = venus_sec_non_pixel/virtual-addr-pool[1]
 		 */
-		ret = qcom_scm_mem_protect_video_var(res->cp_start,
-						     res->cp_size,
-						     res->cp_nonpixel_start,
-						     res->cp_nonpixel_size);
+		ret = venus_tz_call(core, VENUS_TZ_PROTECT, 0);
 		if (ret) {
-			qcom_pas_shutdown(VENUS_PAS_ID);
+			venus_tz_call(core, VENUS_TZ_SHUTDOWN, 0);
 			dev_err(dev, "set virtual address ranges fail (%d)\n",
 				ret);
 			return ret;
@@ -275,7 +322,7 @@ int venus_shutdown(struct venus_core *core)
 	int ret;
 
 	if (core->use_tz)
-		ret = qcom_pas_shutdown(VENUS_PAS_ID);
+		ret = venus_tz_call(core, VENUS_TZ_SHUTDOWN, 0);
 	else
 		ret = venus_shutdown_no_tz(core);
 
