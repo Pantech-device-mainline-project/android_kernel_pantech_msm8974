@@ -488,6 +488,7 @@ static void recover_worker(struct kthread_work *work)
 
 	/* Increment the fault counts */
 	submit->queue->faults++;
+	submit->queue->ctx->faults++;
 
 	task = get_pid_task(submit->pid, PIDTYPE_PID);
 	if (!task)

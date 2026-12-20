@@ -429,6 +429,15 @@ struct msm_context {
 	 * pointer to the previous context.
 	 */
 	int seqno;
+
+	/**
+	 * @faults:
+	 *
+	 * The number of GPU hangs caused by submits of this context. With a
+	 * VM shared by all contexts the count of the VM says nothing about
+	 * whose submit hung.
+	 */
+	int faults;
 	/**
 	 * @sysprof:
 	 * The value of MSM_PARAM_SYSPROF set by userspace.  This is
