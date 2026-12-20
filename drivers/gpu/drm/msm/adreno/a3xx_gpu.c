@@ -793,6 +793,28 @@ static bool a3xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	return progress;
 }
 
+/*
+ * The shaders prefetch past the end of the buffer they read: into a page that
+ * is not mapped the fault hangs the GPU.
+ */
+static struct drm_gpuvm *
+a3xx_create_vm(struct msm_gpu *gpu, struct platform_device *pdev)
+{
+	struct drm_gpuvm *vm = adreno_create_vm(gpu, pdev);
+	int ret;
+
+	if (IS_ERR(vm))
+		return vm;
+
+	ret = msm_gem_vm_add_guard(vm);
+	if (ret) {
+		drm_gpuvm_put(vm);
+		return ERR_PTR(ret);
+	}
+
+	return vm;
+}
+
 static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
 {
 	struct a3xx_gpu *a3xx_gpu = NULL;
@@ -885,7 +907,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.gpu_busy = a3xx_gpu_busy,
 		.gpu_state_get = a3xx_gpu_state_get,
 		.gpu_state_put = adreno_gpu_state_put,
-		.create_vm = adreno_create_vm,
+		.create_vm = a3xx_create_vm,
 		.get_rptr = a3xx_get_rptr,
 		.progress = a3xx_progress,
 	},
