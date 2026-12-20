@@ -372,6 +372,16 @@ static irqreturn_t qup_i2c_interrupt(int irq, void *dev)
 		 */
 		if (blk->is_tx_blk_mode && !(opflags & QUP_MX_OUTPUT_DONE))
 			return IRQ_HANDLED;
+
+		/*
+		 * An interrupt without QUP_OUTPUT_SERVICE_FLAG does not
+		 * signal the end of a FIFO mode write. Completing the
+		 * transfer on it makes the next sub transfer reconfigure
+		 * the controller while the write is still on the bus, after
+		 * which it holds SCL low until the transfer times out.
+		 */
+		if (!blk->is_tx_blk_mode && !(opflags & QUP_OUT_SVC_FLAG))
+			return IRQ_HANDLED;
 	}
 
 done:
@@ -1855,6 +1865,15 @@ nodma:
 		dev_err(qup->dev, "Request %d IRQ failed\n", qup->irq);
 		goto fail;
 	}
+
+	/*
+	 * The reset above deasserts the interrupt of the core, but an
+	 * interrupt the bootloader left latched in the interrupt controller
+	 * stays pending and would be delivered, with nothing to service, as
+	 * soon as the first transfer enables the interrupt. Not every
+	 * interrupt controller can drop it: ignore those which cannot.
+	 */
+	irq_set_irqchip_state(qup->irq, IRQCHIP_STATE_PENDING, false);
 
 	hw_ver = readl(qup->base + QUP_HW_VERSION);
 	dev_dbg(qup->dev, "Revision %x\n", hw_ver);
