@@ -124,6 +124,46 @@
 	status = "okay";
 };
 
+/*
+ * CPU frequency scaling. The four Krait cores run from one rail, the
+ * buck S5 of the PM8841 with S6 to S8 ganged to it as further phases. The
+ * vendor kernel sets it through the SAW of the L2 cache; here it is driven
+ * over SPMI, which only S5, the master of the gang, takes.
+ */
+&cpu0 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&pm8841_s5>;
+};
+
+&cpu1 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&pm8841_s5>;
+};
+
+&cpu2 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&pm8841_s5>;
+};
+
+&cpu3 {
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&pm8841_s5>;
+};
+
+&pm8841_1 {
+	regulators {
+		compatible = "qcom,pm8841-regulators";
+
+		pm8841_s5: s5 {
+			regulator-name = "vdd_krait";
+			regulator-min-microvolt = <725000>;
+			regulator-max-microvolt = <1120000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+	};
+};
+
 &pm8941_gpios {
 	gpio_keys_default: gpio-keys-active-state {
 		pull-up-pins {
