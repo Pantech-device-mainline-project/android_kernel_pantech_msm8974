@@ -566,8 +566,6 @@ static int wcn36xx_dxe_request_irqs(struct wcn36xx *wcn)
 		goto out_txirq;
 	}
 
-	enable_irq_wake(wcn->rx_irq);
-
 	return 0;
 
 out_txirq:

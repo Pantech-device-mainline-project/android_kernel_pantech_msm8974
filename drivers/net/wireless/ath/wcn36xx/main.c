@@ -18,7 +18,9 @@
 
 #include <linux/module.h>
 #include <linux/firmware.h>
+#include <linux/interrupt.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/rpmsg.h>
@@ -1388,6 +1390,15 @@ static int wcn36xx_suspend(struct ieee80211_hw *hw, struct cfg80211_wowlan *wow)
 		if (ret)
 			goto out;
 		ret = wcn36xx_smd_wlan_host_suspend_ind(wcn);
+		if (ret)
+			goto out;
+
+		/*
+		 * Only now is there a peer to wake the system up for, and a
+		 * firmware that was told which frames are worth it.
+		 */
+		enable_irq_wake(wcn->rx_irq);
+		wcn->rx_wake_armed = true;
 	}
 
 	/* Disable IRQ, we don't want to handle any packet before mac80211 is
@@ -1410,6 +1421,12 @@ static int wcn36xx_resume(struct ieee80211_hw *hw)
 	wcn36xx_dbg(WCN36XX_DBG_MAC, "mac resume\n");
 
 	mutex_lock(&wcn->conf_mutex);
+
+	if (wcn->rx_wake_armed) {
+		disable_irq_wake(wcn->rx_irq);
+		wcn->rx_wake_armed = false;
+	}
+
 	vif = wcn36xx_get_first_assoc_vif(wcn);
 	if (vif) {
 		wcn36xx_smd_host_resume(wcn);
@@ -1965,6 +1982,35 @@ static void wcn36xx_remove(struct platform_device *pdev)
 	ieee80211_free_hw(hw);
 }
 
+static int wcn36xx_suspend_noirq(struct device *dev)
+{
+	struct ieee80211_hw *hw = dev_get_drvdata(dev);
+	struct wcn36xx *wcn = hw->priv;
+	bool pending = false;
+
+	/*
+	 * wcn36xx_suspend() disabled the RX interrupt, and the interrupts are
+	 * armed for wakeup only now. A frame that came in between had it
+	 * masked, as any disabled interrupt, without waking anything up, and
+	 * masked it stays: the system would sleep on that frame and on every
+	 * one after it until something else wakes it up.
+	 */
+	if (!wcn->rx_wake_armed)
+		return 0;
+
+	if (!irq_get_irqchip_state(wcn->rx_irq, IRQCHIP_STATE_PENDING,
+				   &pending) && pending) {
+		pm_pr_dbg("wcn36xx: frame received while suspending\n");
+		pm_system_wakeup();
+	}
+
+	return 0;
+}
+
+static const struct dev_pm_ops wcn36xx_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(wcn36xx_suspend_noirq, NULL)
+};
+
 static const struct of_device_id wcn36xx_of_match[] = {
 	{ .compatible = "qcom,wcnss-wlan" },
 	{}
@@ -1977,6 +2023,7 @@ static struct platform_driver wcn36xx_driver = {
 	.driver = {
 		.name = "wcn36xx",
 		.of_match_table = wcn36xx_of_match,
+		.pm = pm_sleep_ptr(&wcn36xx_pm_ops),
 	},
 };
 
