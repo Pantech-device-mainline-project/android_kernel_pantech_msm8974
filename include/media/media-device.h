@@ -85,6 +85,12 @@ struct media_device_ops {
  * @serial:	Device serial number (optional)
  * @bus_info:	Unique and stable device location identifier
  * @hw_revision: Hardware device revision
+ * @legacy_entity_ids: MEDIA_IOC_ENUM_ENTITIES and MEDIA_IOC_ENUM_LINKS
+ *		number the entities 1, 2, 3... in registration order, as the
+ *		media controller did before entities, pads, links and
+ *		interfaces shared one ID space. Userspace written for that
+ *		(the Qualcomm camera_v2 daemons and HALs) walks the IDs one
+ *		by one and stops at the first gap.
  * @topology_version: Monotonic counter for storing the version of the graph
  *		topology. Should be incremented each time the topology changes.
  * @id:		Unique ID used on the last registered graph object
@@ -156,6 +162,7 @@ struct media_device {
 	char serial[40];
 	char bus_info[32];
 	u32 hw_revision;
+	bool legacy_entity_ids;
 
 	u64 topology_version;
 
