@@ -10,6 +10,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
@@ -26,10 +27,12 @@
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
+#include <linux/ratelimit.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
 
 #include "arm-smmu.h"
 
@@ -48,6 +51,10 @@
 
 /* Redirect all cacheable requests to the L2 slave port */
 #define QCOM_IOMMU_ACTLR_BPRC		(BIT(28) | BIT(29) | BIT(30))
+
+/* A context that faults more often than this is not listened to for a while */
+#define QCOM_IOMMU_FAULT_INTERVAL	(HZ / 10)
+#define QCOM_IOMMU_FAULT_BURST		1000
 
 enum qcom_iommu_clk {
 	CLK_IFACE,
@@ -122,6 +129,9 @@ struct qcom_iommu_ctx {
 	u32			 mair[2];
 	u32			 contextidr;
 	u32			 sctlr;
+	int			 irq;
+	struct ratelimit_state	 fault_rs;
+	struct delayed_work	 fault_work;	/* turns the irq on again */
 };
 
 struct qcom_iommu_domain {
@@ -272,9 +282,19 @@ static const struct iommu_flush_ops qcom_flush_ops = {
 	.tlb_add_page	= qcom_iommu_tlb_add_page,
 };
 
+static void qcom_iommu_fault_work(struct work_struct *work)
+{
+	struct qcom_iommu_ctx *ctx = container_of(to_delayed_work(work),
+						  struct qcom_iommu_ctx,
+						  fault_work);
+
+	enable_irq(ctx->irq);
+}
+
 static irqreturn_t qcom_iommu_fault(int irq, void *dev)
 {
 	struct qcom_iommu_ctx *ctx = dev;
+	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(ctx->dev->parent);
 	u32 fsr, fsynr;
 	u64 iova;
 
@@ -295,6 +315,15 @@ static irqreturn_t qcom_iommu_fault(int irq, void *dev)
 
 	iommu_writel(ctx, ARM_SMMU_CB_FSR, fsr);
 	iommu_writel(ctx, ARM_SMMU_CB_RESUME, ARM_SMMU_RESUME_TERMINATE);
+
+	/*
+	 * Nothing waits for the handler when the faults do not stall, so a
+	 * master that keeps on faulting can keep the CPU in here for good.
+	 */
+	if (qcom_iommu->cfg && qcom_iommu->cfg->no_stall &&
+	    !__ratelimit(&ctx->fault_rs) &&
+	    schedule_delayed_work(&ctx->fault_work, QCOM_IOMMU_FAULT_INTERVAL))
+		disable_irq_nosync(irq);
 
 	return IRQ_HANDLED;
 }
@@ -1035,6 +1064,15 @@ static int qcom_iommu_ctx_probe(struct platform_device *pdev)
 		iommu_writel(ctx, ARM_SMMU_CB_FSR, iommu_readl(ctx, ARM_SMMU_CB_FSR));
 		pm_runtime_put_sync(dev->parent);
 	}
+
+	ctx->irq = irq;
+	ratelimit_state_init(&ctx->fault_rs, QCOM_IOMMU_FAULT_INTERVAL,
+			     QCOM_IOMMU_FAULT_BURST);
+	ratelimit_set_flags(&ctx->fault_rs, RATELIMIT_MSG_ON_RELEASE);
+	ret = devm_delayed_work_autocancel(dev, &ctx->fault_work,
+					   qcom_iommu_fault_work);
+	if (ret)
+		return ret;
 
 	ret = devm_request_irq(dev, irq,
 			       qcom_iommu_fault,
