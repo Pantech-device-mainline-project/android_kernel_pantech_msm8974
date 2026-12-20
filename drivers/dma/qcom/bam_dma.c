@@ -582,8 +582,13 @@ static int bam_alloc_chan(struct dma_chan *chan)
 		return -ENOMEM;
 	}
 
-	if (bdev->active_channels++ == 0 && bdev->powered_remotely)
-		bam_reset(bdev);
+	if (bdev->active_channels++ == 0) {
+		if (bdev->powered_remotely)
+			bam_reset(bdev);
+		/* The remote side is up now that a client asks for a channel */
+		if (bdev->controlled_remotely)
+			enable_irq(bdev->irq);
+	}
 
 	return 0;
 }
@@ -628,11 +633,15 @@ static void bam_free_chan(struct dma_chan *chan)
 	/* disable irq */
 	writel_relaxed(0, bam_addr(bdev, bchan->id, BAM_P_IRQ_EN));
 
-	if (--bdev->active_channels == 0 && bdev->powered_remotely) {
-		/* s/w reset bam */
-		val = readl_relaxed(bam_addr(bdev, 0, BAM_CTRL));
-		val |= BAM_SW_RST;
-		writel_relaxed(val, bam_addr(bdev, 0, BAM_CTRL));
+	if (--bdev->active_channels == 0) {
+		if (bdev->powered_remotely) {
+			/* s/w reset bam */
+			val = readl_relaxed(bam_addr(bdev, 0, BAM_CTRL));
+			val |= BAM_SW_RST;
+			writel_relaxed(val, bam_addr(bdev, 0, BAM_CTRL));
+		}
+		if (bdev->controlled_remotely)
+			disable_irq(bdev->irq);
 	}
 
 err:
@@ -1332,7 +1341,13 @@ static int bam_dma_probe(struct platform_device *pdev)
 	for (i = 0; i < bdev->num_channels; i++)
 		bam_channel_init(bdev, &bdev->channels[i], i);
 
-	ret = request_irq(bdev->irq, bam_dma_irq, IRQF_TRIGGER_NONE,
+	/*
+	 * A BAM controlled by a remote processor may sit in a block that only
+	 * gets its clocks once that processor runs, and the handler reads the
+	 * BAM.  Keep the interrupt off until a client takes the first channel.
+	 */
+	ret = request_irq(bdev->irq, bam_dma_irq,
+			  bdev->controlled_remotely ? IRQF_NO_AUTOEN : 0,
 			  "bam_dma", bdev);
 	if (ret)
 		goto err_bam_channel_exit;
