@@ -969,7 +969,8 @@ static const u16 mas_v_ocmem_gfx3d_links[] = {
 static struct qcom_icc_node mas_v_ocmem_gfx3d = {
 	.name = "mas_v_ocmem_gfx3d",
 	.id = MSM8974_OCMEM_VNOC_MAS_GFX3D,
-	.buswidth = 8,
+	/* the OCMEM clock is for its own port, not for the 8 bytes of the GPU */
+	.buswidth = 16,
 	.mas_rpm_id = 55,
 	.slv_rpm_id = -1,
 	.num_links = ARRAY_SIZE(mas_v_ocmem_gfx3d_links),
