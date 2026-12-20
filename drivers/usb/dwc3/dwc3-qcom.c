@@ -607,11 +607,21 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
 		return;
 	}
 
+	/*
+	 * System sleep turns the clocks off behind the back of runtime PM,
+	 * which still has the controller down as active: the wrapper is not
+	 * to be touched then. dwc3_qcom_resume() sets the override for the
+	 * role recorded below.
+	 */
+	if (qcom->is_suspended)
+		goto out;
+
 	if (qcom->current_role == USB_ROLE_DEVICE)
 		dwc3_qcom_vbus_override_enable(qcom, false);
 	else if (qcom->current_role != USB_ROLE_DEVICE)
 		dwc3_qcom_vbus_override_enable(qcom, true);
 
+out:
 	pm_runtime_mark_last_busy(qcom->dev);
 	pm_runtime_put_sync(qcom->dev);
 
