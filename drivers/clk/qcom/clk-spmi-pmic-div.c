@@ -245,13 +245,26 @@ static int spmi_pmic_clkdiv_probe(struct platform_device *pdev)
 	cxo_hz = clk_get_rate(cxo);
 	clk_put(cxo);
 
-	init.name = name;
 	init.parent_data = &parent_data;
 	init.num_parents = 1;
 	init.ops = &clk_spmi_pmic_div_ops;
 
 	for (i = 0, clkdiv = cc->clks; i < nclks; i++) {
-		snprintf(name, sizeof(name), "div_clk%d", i + 1);
+		const char *of_name;
+
+		/*
+		 * Let the device tree name the outputs. Without this every
+		 * instance registers "div_clk1".."div_clkN", which on msm8974
+		 * collides with the RPM's clocks of the same name and makes
+		 * the whole controller fail to probe with -EEXIST.
+		 */
+		if (!of_property_read_string_index(of_node, "clock-output-names",
+						   i, &of_name)) {
+			init.name = of_name;
+		} else {
+			snprintf(name, sizeof(name), "div_clk%d", i + 1);
+			init.name = name;
+		}
 
 		spin_lock_init(&clkdiv[i].lock);
 		clkdiv[i].base = start + i * 0x100;
