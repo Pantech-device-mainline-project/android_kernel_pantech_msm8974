@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The NFC controller of the Pantech VEGA Iron 2 (EF63): an NXP PN547 on
+ * BLSP1 QUP6, as the vendor kernel has it (pn547@28 at 400 kHz).
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+
+&blsp1_i2c6 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/*
+	 * IRQ gpio59, level high while a frame waits. VEN gpio50. Firmware
+	 * download request on PM8941 GPIO 32. The reference clock is the XO
+	 * buffer A2 under pin control (cxo_a2_pin of the vendor kernel): it
+	 * runs while the controller asserts CLK_REQ.
+	 */
+	nfc@28 {
+		compatible = "nxp,pn547";
+		reg = <0x28>;
+		interrupts-extended = <&tlmm 59 IRQ_TYPE_LEVEL_HIGH>;
+		irq-gpios = <&tlmm 59 GPIO_ACTIVE_HIGH>;
+		enable-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&pm8941_gpios 32 GPIO_ACTIVE_HIGH>;
+		clocks = <&rpmcc RPM_SMD_CXO_A2_PIN>;
+		clock-names = "xo";
+		pinctrl-0 = <&nfc_irq_default>, <&nfc_ven_default>,
+			    <&nfc_firm_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&pm8941_gpios {
+	nfc_firm_default: nfc-firm-default-state {
+		pins = "gpio32";
+		function = "normal";
+		output-low;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		power-source = <PM8941_GPIO_S3>;
+	};
+};
+
+&tlmm {
+	nfc_irq_default: nfc-irq-default-state {
+		pins = "gpio59";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* 8 mA with a keeper, as the gpiomux of the vendor kernel */
+	nfc_ven_default: nfc-ven-default-state {
+		pins = "gpio50";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-bus-hold;
+	};
+};
