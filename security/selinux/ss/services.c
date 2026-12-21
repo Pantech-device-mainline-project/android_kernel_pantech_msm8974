@@ -3455,6 +3455,35 @@ int security_get_allow_unknown(void)
 }
 
 /**
+ * security_perm_defined - Whether the loaded policy defines a permission
+ * @tclass: the kernel class value
+ * @perm: a single kernel permission bit of the class
+ *
+ * Policies written before a permission was added to the kernel do not
+ * define it.
+ */
+bool security_perm_defined(u16 tclass, u32 perm)
+{
+	struct selinux_policy *policy;
+	struct selinux_mapping *mapping;
+	unsigned int bit = __ffs(perm);
+	bool defined = true;
+
+	if (!selinux_initialized())
+		return true;
+
+	rcu_read_lock();
+	policy = rcu_dereference(selinux_state.policy);
+	if (tclass < policy->map.size) {
+		mapping = &policy->map.mapping[tclass];
+		if (bit < mapping->num_perms && !mapping->perms[bit])
+			defined = false;
+	}
+	rcu_read_unlock();
+	return defined;
+}
+
+/**
  * security_policycap_supported - Check for a specific policy capability
  * @req_cap: capability
  *
