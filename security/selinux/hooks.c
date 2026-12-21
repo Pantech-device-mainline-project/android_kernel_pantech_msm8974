@@ -4580,6 +4580,15 @@ static int selinux_kernel_load_from_file(struct file *file, u32 requested)
 	u32 sid = current_sid();
 	int rc;
 
+	/*
+	 * Policies older than the checks for the other kinds of kernel files
+	 * (Android 12 among them, which denies unknown permissions) would
+	 * deny every firmware load: check only the module loads for them.
+	 */
+	if (requested != SYSTEM__MODULE_LOAD &&
+	    !security_perm_defined(SECCLASS_SYSTEM, requested))
+		return 0;
+
 	if (file == NULL)
 		return avc_has_perm(sid, sid, SECCLASS_SYSTEM, requested, NULL);
 
