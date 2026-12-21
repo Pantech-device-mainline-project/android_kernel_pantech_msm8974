@@ -929,7 +929,7 @@ qcom_smem_partition_header(struct qcom_smem *smem,
 	u32 size;
 
 	phys_addr = smem->regions[0].aux_base + le32_to_cpu(entry->offset);
-	header = devm_ioremap_wc(smem->dev, phys_addr, le32_to_cpu(entry->size));
+	header = devm_ioremap(smem->dev, phys_addr, le32_to_cpu(entry->size));
 
 	if (!header)
 		return NULL;
@@ -1085,10 +1085,10 @@ static int qcom_smem_map_toc(struct qcom_smem *smem, struct smem_region *region)
 	u32 ptable_start;
 
 	/* map starting 4K for smem header */
-	region->virt_base = devm_ioremap_wc(smem->dev, region->aux_base, SZ_4K);
+	region->virt_base = devm_ioremap(smem->dev, region->aux_base, SZ_4K);
 	ptable_start = region->aux_base + region->size - SZ_4K;
 	/* map last 4k for toc */
-	smem->ptable = devm_ioremap_wc(smem->dev, ptable_start, SZ_4K);
+	smem->ptable = devm_ioremap(smem->dev, ptable_start, SZ_4K);
 
 	if (!region->virt_base || !smem->ptable)
 		return -ENOMEM;
@@ -1103,7 +1103,7 @@ static int qcom_smem_map_global(struct qcom_smem *smem, u32 size)
 	phys_addr = smem->regions[0].aux_base;
 
 	smem->regions[0].size = size;
-	smem->regions[0].virt_base = devm_ioremap_wc(smem->dev, phys_addr, size);
+	smem->regions[0].virt_base = devm_ioremap(smem->dev, phys_addr, size);
 
 	if (!smem->regions[0].virt_base)
 		return -ENOMEM;
@@ -1186,7 +1186,7 @@ static int qcom_smem_probe(struct platform_device *pdev)
 		return ret;
 
 	for (i = 1; i < num_regions; i++) {
-		smem->regions[i].virt_base = devm_ioremap_wc(&pdev->dev,
+		smem->regions[i].virt_base = devm_ioremap(&pdev->dev,
 							     smem->regions[i].aux_base,
 							     smem->regions[i].size);
 		if (!smem->regions[i].virt_base) {
