@@ -29,6 +29,7 @@
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
+#include <linux/dma/qcom_bam_dma.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -420,6 +421,9 @@ struct bam_device {
 	bool controlled_remotely;
 	bool powered_remotely;
 	u32 active_channels;
+	/* The remote side went down: its BAM must not be touched */
+	bool remote_down;
+	bool irq_parked;
 
 	const struct reg_offset_data *layout;
 
@@ -497,12 +501,14 @@ static void bam_reset_channel(struct bam_chan *bchan)
 
 	lockdep_assert_held(&bchan->vc.lock);
 
-	/* reset channel */
-	writel_relaxed(1, bam_addr(bdev, bchan->id, BAM_P_RST));
-	writel_relaxed(0, bam_addr(bdev, bchan->id, BAM_P_RST));
+	if (!READ_ONCE(bdev->remote_down)) {
+		/* reset channel */
+		writel_relaxed(1, bam_addr(bdev, bchan->id, BAM_P_RST));
+		writel_relaxed(0, bam_addr(bdev, bchan->id, BAM_P_RST));
 
-	/* don't allow cpu to reorder BAM register accesses done after this */
-	wmb();
+		/* don't allow cpu to reorder BAM register accesses done after this */
+		wmb();
+	}
 
 	/* make sure hw is initialized when channel is used the first time  */
 	bchan->initialized = 0;
@@ -523,6 +529,10 @@ static void bam_chan_init_hw(struct bam_chan *bchan,
 
 	/* Reset the channel to clear internal state of the FIFO */
 	bam_reset_channel(bchan);
+
+	/* It is set up again once the remote side is back */
+	if (READ_ONCE(bdev->remote_down))
+		return;
 
 	/*
 	 * write out 8 byte aligned address.  We have enough space for this
@@ -560,6 +570,33 @@ static void bam_chan_init_hw(struct bam_chan *bchan,
 }
 
 /**
+ * qcom_bam_dma_remote_down - Stop touching a BAM whose remote side went down
+ * @chan: a channel of the BAM
+ *
+ * A BAM powered by a remote processor (the A2 BAM of the modem) has no clock
+ * once that processor is stopped after a crash, and an access to its
+ * registers then stalls the bus until the watchdog resets the whole SoC.
+ * Disable the interrupt of the BAM and skip every register access until a
+ * channel is allocated again, which a client only does with the remote side
+ * back up.  Channels can still be terminated and freed in between.
+ */
+void qcom_bam_dma_remote_down(struct dma_chan *chan)
+{
+	struct bam_device *bdev = to_bam_chan(chan)->bdev;
+
+	if (bdev->remote_down)
+		return;
+
+	WRITE_ONCE(bdev->remote_down, true);
+	if (!bdev->controlled_remotely || bdev->active_channels) {
+		disable_irq(bdev->irq);
+		bdev->irq_parked = true;
+	}
+	tasklet_kill(&bdev->task);
+}
+EXPORT_SYMBOL_GPL(qcom_bam_dma_remote_down);
+
+/**
  * bam_alloc_chan - Allocate channel resources for DMA channel.
  * @chan: specified channel
  *
@@ -583,6 +620,14 @@ static int bam_alloc_chan(struct dma_chan *chan)
 	}
 
 	if (bdev->active_channels++ == 0) {
+		/* A client only asks for a channel once the remote side is up */
+		if (bdev->remote_down) {
+			WRITE_ONCE(bdev->remote_down, false);
+			if (bdev->irq_parked) {
+				bdev->irq_parked = false;
+				enable_irq(bdev->irq);
+			}
+		}
 		if (bdev->powered_remotely)
 			bam_reset(bdev);
 		/* The remote side is up now that a client asks for a channel */
@@ -624,6 +669,17 @@ static void bam_free_chan(struct dma_chan *chan)
 	dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
 		    bchan->fifo_phys);
 	bchan->fifo_virt = NULL;
+
+	if (READ_ONCE(bdev->remote_down)) {
+		if (--bdev->active_channels == 0 && bdev->controlled_remotely) {
+			/* Leave the IRQ disabled as the last free does */
+			if (bdev->irq_parked)
+				bdev->irq_parked = false;
+			else
+				disable_irq(bdev->irq);
+		}
+		goto err;
+	}
 
 	/* mask irq for pipe/channel */
 	val = readl_relaxed(bam_addr(bdev, 0, BAM_IRQ_SRCS_MSK_EE));
@@ -1048,7 +1104,7 @@ static void bam_start_dma(struct bam_chan *bchan)
 
 	lockdep_assert_held(&bchan->vc.lock);
 
-	if (!vd)
+	if (!vd || READ_ONCE(bdev->remote_down))
 		return;
 
 	ret = pm_runtime_get_sync(bdev->dev);
