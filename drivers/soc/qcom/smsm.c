@@ -14,6 +14,7 @@
 #include <linux/regmap.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
+#include <linux/soc/qcom/smsm.h>
 
 /*
  * This driver implements the Qualcomm Shared Memory State Machine, a mechanism
@@ -332,6 +333,34 @@ static struct irq_chip smsm_irq_chip = {
 	.irq_set_type	= smsm_set_irq_type,
 	.irq_get_irqchip_state = smsm_get_irqchip_state,
 };
+
+/**
+ * qcom_smsm_reset_remote_state() - clear the state bits of a stopped remote
+ * @irq:	an interrupt of the entry of that remote
+ *
+ * The state bits of a remote are not touched when it is restarted, so after a
+ * crash they still read what they were when it died.  A restarted remote
+ * sets them again much as it does at boot, which then changes nothing and no
+ * interrupt follows.  Clear them while the remote is stopped, so that it
+ * starts from the zeroed state it gets at boot.
+ *
+ * Return: 0 on success, -EINVAL if @irq is no SMSM interrupt.
+ */
+int qcom_smsm_reset_remote_state(int irq)
+{
+	struct irq_data *irqd = irq_get_irq_data(irq);
+	struct smsm_entry *entry;
+
+	if (!irqd || irq_data_get_irq_chip(irqd) != &smsm_irq_chip)
+		return -EINVAL;
+
+	entry = irq_data_get_irq_chip_data(irqd);
+	writel(0, entry->remote_state);
+	xchg(&entry->last_value, 0);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_smsm_reset_remote_state);
 
 /**
  * smsm_irq_map() - sets up a mapping for a cascaded IRQ
