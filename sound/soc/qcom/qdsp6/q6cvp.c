@@ -3,6 +3,7 @@
 // Copyright (c) 2020, Stephan Gerhold
 
 #include <linux/module.h>
+#include <linux/string.h>
 #include <linux/of.h>
 #include <linux/soc/qcom/apr.h>
 #include "q6cvp.h"
@@ -97,7 +98,8 @@ struct vss_ivocproc_cmd_create_full_control_session_v2_cmd {
 } __packed;
 
 struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
-					     u16 tx_port, u16 rx_port)
+					     u16 tx_port, u16 rx_port,
+					     u32 tx_topology, u32 rx_topology)
 {
 	/* Zeroed: the optional session name stays empty */
 	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd = { };
@@ -105,9 +107,9 @@ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
 	cmd.hdr.pkt_size = sizeof(cmd);
 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
 
-	/* TODO: Implement calibration */
-	cmd.tx_topology_id = VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
-	cmd.rx_topology_id = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
+	/* Without a calibration, the topologies run with their defaults */
+	cmd.tx_topology_id = tx_topology ?: VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
+	cmd.rx_topology_id = rx_topology ?: VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
 
 	cmd.direction = VSS_IVOCPROC_DIRECTION_RX_TX;
 	cmd.tx_port_id = tx_port;
@@ -152,6 +154,88 @@ int q6cvp_enable(struct q6voice_session *cvp, bool state)
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
 EXPORT_SYMBOL_GPL(q6cvp_enable);
+
+#define VSS_IVOCPROC_CMD_REGISTER_DEVICE_CONFIG		0x00011371
+#define VSS_IVOCPROC_CMD_DEREGISTER_DEVICE_CONFIG	0x00011372
+#define VSS_IVOCPROC_CMD_REGISTER_CALIBRATION_DATA_V2	0x00011373
+#define VSS_IVOCPROC_CMD_DEREGISTER_CALIBRATION_DATA	0x00011276
+#define VSS_IVOCPROC_CMD_REGISTER_VOL_CALIBRATION_DATA	0x00011374
+#define VSS_IVOCPROC_CMD_DEREGISTER_VOL_CALIBRATION_DATA	0x00011375
+
+struct vss_ivocproc_cmd_register_device_config_cmd {
+	struct apr_hdr hdr;
+
+	u32 mem_handle;
+	u64 mem_address;
+	u32 mem_size;
+} __packed;
+
+struct vss_ivocproc_cmd_register_calibration_data_cmd {
+	struct apr_hdr hdr;
+
+	u32 cal_mem_handle;
+	u64 cal_mem_address;
+	u32 cal_mem_size;
+	/* Columns the calibration table is looked up by */
+	u8 column_info[Q6CVP_MAX_COLUMN_INFO];
+} __packed;
+
+/*
+ * Registers a table of the calibration of the vocproc, or of its volume
+ * steps, in memory the MVM mapped
+ */
+int q6cvp_register_cal(struct q6voice_session *cvp, enum q6cvp_cal_type type,
+		       u32 mem_handle, dma_addr_t addr, u32 size,
+		       const void *column_info, size_t column_size)
+{
+	struct vss_ivocproc_cmd_register_calibration_data_cmd cmd = { };
+	struct vss_ivocproc_cmd_register_device_config_cmd *dev_cmd = (void *)&cmd;
+
+	if (type == Q6CVP_CAL_DEVICE_CONFIG) {
+		dev_cmd->hdr.pkt_size = sizeof(*dev_cmd);
+		dev_cmd->hdr.opcode = VSS_IVOCPROC_CMD_REGISTER_DEVICE_CONFIG;
+		dev_cmd->mem_handle = mem_handle;
+		dev_cmd->mem_address = addr;
+		dev_cmd->mem_size = size;
+		return q6voice_common_send(cvp, &dev_cmd->hdr);
+	}
+
+	if (column_size > sizeof(cmd.column_info))
+		return -EINVAL;
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = type == Q6CVP_CAL_VOLUME ?
+			 VSS_IVOCPROC_CMD_REGISTER_VOL_CALIBRATION_DATA :
+			 VSS_IVOCPROC_CMD_REGISTER_CALIBRATION_DATA_V2;
+	cmd.cal_mem_handle = mem_handle;
+	cmd.cal_mem_address = addr;
+	cmd.cal_mem_size = size;
+	memcpy(cmd.column_info, column_info, column_size);
+
+	return q6voice_common_send(cvp, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvp_register_cal);
+
+int q6cvp_deregister_cal(struct q6voice_session *cvp, enum q6cvp_cal_type type)
+{
+	struct apr_pkt cmd;
+
+	cmd.hdr.pkt_size = APR_HDR_SIZE;
+	switch (type) {
+	case Q6CVP_CAL_DEVICE_CONFIG:
+		cmd.hdr.opcode = VSS_IVOCPROC_CMD_DEREGISTER_DEVICE_CONFIG;
+		break;
+	case Q6CVP_CAL_VOLUME:
+		cmd.hdr.opcode = VSS_IVOCPROC_CMD_DEREGISTER_VOL_CALIBRATION_DATA;
+		break;
+	default:
+		cmd.hdr.opcode = VSS_IVOCPROC_CMD_DEREGISTER_CALIBRATION_DATA;
+		break;
+	}
+
+	return q6voice_common_send(cvp, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvp_deregister_cal);
 
 static int q6cvp_probe(struct apr_device *adev)
 {

@@ -10,5 +10,7 @@
 #define	VOICEMMODE1     1
 #define	VOICEMMODE2     2
 #define	VOLTE           3
+/* Calls the AP feeds itself, through the vocproc of the DSP */
+#define	VOIP_PCM        4
 
 #endif /* __DT_BINDINGS_Q6_VOICE_H__ */
