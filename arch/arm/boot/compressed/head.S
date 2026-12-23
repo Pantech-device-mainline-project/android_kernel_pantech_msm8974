@@ -479,6 +479,30 @@ dtb_check_done:
 		add	r10, r10, #((reloc_code_end - restart + 256) & ~255)
 		bic	r10, r10, #255
 
+		/*
+		 * Some bootloaders, as the aboot of msm8974, put the DTB and
+		 * the ramdisk right above the space of the kernel, and keep
+		 * their splash screen above them.  Where the copy would run
+		 * over the DTB, put it 50 MiB above the DTB, past the ramdisk
+		 * which follows (up to 18 MiB, as for a recovery) and the
+		 * splash (from 0x03200000 to 0x05000000 for a DTB at
+		 * 0x01e00000): the ramdisk is not passed to us, but only the
+		 * DTB.
+		 */
+		cmp	r8, r4
+		bls	2f			@ no DTB above the kernel
+		adr	r0, restart
+		bic	r0, r0, #31
+		sub	r0, r6, r0
+		add	r0, r0, r10		@ end of the copy
+		cmp	r0, r8
+		bls	2f			@ it ends below the DTB
+		add	r0, r8, #0x3200000
+		cmp	r10, r0
+		it	lo
+		movlo	r10, r0
+2:
+
 		/* Get start of code we want to copy and align it down. */
 		adr	r5, restart
 		bic	r5, r5, #31
