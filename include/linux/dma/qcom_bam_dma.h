@@ -79,4 +79,8 @@ bam_prep_ce(struct bam_cmd_element *bam_ce, u32 addr,
 {
 	bam_prep_ce_le32(bam_ce, addr, cmd, cpu_to_le32(data));
 }
+struct dma_chan;
+
+void qcom_bam_dma_remote_down(struct dma_chan *chan);
+
 #endif
