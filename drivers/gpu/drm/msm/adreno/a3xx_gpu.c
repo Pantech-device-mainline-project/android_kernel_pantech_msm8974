@@ -26,6 +26,9 @@
 #define A3XX_RBBM_CTL_RESET_PWR_CTR1		BIT(1)
 #define A3XX_RBBM_CTL_ENABLE_PWR_CTR1		BIT(17)
 
+/* The countable of VBIF_PERF_CNT0 the memory bus monitor of kgsl uses */
+#define VBIF_AXI_TOTAL_BEATS			85
+
 extern bool hang_debug;
 
 #define A3XX_VBIF_XIN_HALT_CTRL0_MASK	GENMASK(5, 0)
@@ -513,6 +516,17 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
 	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_RESET_PWR_CTR1);
 	gpu_write(gpu, REG_A3XX_RBBM_RBBM_CTL, A3XX_RBBM_CTL_ENABLE_PWR_CTR1);
 
+	/*
+	 * For the vote on the bus, as kgsl: the beats of the AXI, and the
+	 * cycles the VBIF waited for the memory, from 0
+	 */
+	gpu_write(gpu, REG_A3XX_VBIF_PERF_CNT_SEL, VBIF_AXI_TOTAL_BEATS);
+	gpu_write(gpu, REG_A3XX_VBIF_PERF_CNT_CLR,
+		  A3XX_VBIF_PERF_CNT_CLR_CNT0 | A3XX_VBIF_PERF_CNT_CLR_PWRCNT0);
+	gpu_write(gpu, REG_A3XX_VBIF_PERF_CNT_CLR, 0);
+	gpu_write(gpu, REG_A3XX_VBIF_PERF_CNT_EN,
+		  A3XX_VBIF_PERF_CNT_EN_CNT0 | A3XX_VBIF_PERF_CNT_EN_PWRCNT0);
+
 	gpu_write(gpu, REG_A3XX_RBBM_INT_0_MASK, A3XX_INT0_MASK);
 
 	ret = adreno_hw_init(gpu);
@@ -833,6 +847,12 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
 	return busy_cycles;
 }
 
+static void a3xx_gpu_ram_busy(struct msm_gpu *gpu, u64 *ram, u64 *wait)
+{
+	*ram = gpu_read64(gpu, REG_A3XX_VBIF_PERF_CNT0_LO);
+	*wait = gpu_read64(gpu, REG_A3XX_VBIF_PERF_PWR_CNT0_LO);
+}
+
 static int a3xx_vbif_halt(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -1029,6 +1049,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
 		.show = adreno_show,
 #endif
 		.gpu_busy = a3xx_gpu_busy,
+		.gpu_ram_busy = a3xx_gpu_ram_busy,
 		.gpu_set_freq = a3xx_gpu_set_freq,
 		.gpu_state_get = a3xx_gpu_state_get,
 		.gpu_state_put = adreno_gpu_state_put,

@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/devfreq.h>
 #include <linux/interconnect.h>
+#include <linux/msm_adreno_devfreq.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
 
@@ -75,6 +76,12 @@ struct msm_gpu_funcs {
 #endif
 	/* note: gpu_busy() can assume that we have been pm_resumed */
 	u64 (*gpu_busy)(struct msm_gpu *gpu, unsigned long *out_sample_rate);
+	/*
+	 * The cycles of memory access of the GPU, and of waiting for the
+	 * memory, counted from 0 at power up: for the vote on the bus.
+	 * note: gpu_ram_busy() can assume that we have been pm_resumed.
+	 */
+	void (*gpu_ram_busy)(struct msm_gpu *gpu, u64 *ram, u64 *wait);
 	struct msm_gpu_state *(*gpu_state_get)(struct msm_gpu *gpu);
 	int (*gpu_state_put)(struct msm_gpu_state *state);
 	unsigned long (*gpu_get_freq)(struct msm_gpu *gpu);
@@ -148,6 +155,42 @@ struct msm_gpu_devfreq {
 	 * cycles since last sampling period.
 	 */
 	u64 busy_cycles;
+
+	/** @tz: the data of the bus monitor, gpubw_mon */
+	struct devfreq_msm_adreno_tz_data tz;
+
+	/** @bus_profile: the devfreq profile of the bus monitor */
+	struct msm_busmon_extended_profile bus_profile;
+
+	/** @busmondev: the device of the bus monitor, kgsl-busmon */
+	struct device busmondev;
+
+	/** @bus_devfreq: the devfreq of the bus monitor */
+	struct devfreq *bus_devfreq;
+
+	/** @bus_work: runs the bus monitor after the governor of the GPU */
+	struct kthread_work bus_work;
+
+	/** @bus_pending: a sample for the bus monitor is waiting */
+	bool bus_pending;
+
+	/** @bus_last: the last sample of the GPU, for the bus monitor */
+	struct devfreq_dev_status bus_last;
+
+	/** @bus_last_b: the memory counters of the last sample */
+	struct xstats bus_last_b;
+
+	/** @bus_mod: how many bus levels to vote above the OPP */
+	int bus_mod;
+
+	/** @buslevel: the bus level voted for */
+	int buslevel;
+
+	/** @ram_cycles: last memory access counter value */
+	u64 ram_cycles;
+
+	/** @ram_wait: last memory wait counter value */
+	u64 ram_wait;
 	/** @time: Time of last sampling period.  */
 	ktime_t time;
 	/** @idle_time: Time of last transition to idle.  */

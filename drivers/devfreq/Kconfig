@@ -65,6 +65,21 @@ config DEVFREQ_GOV_USERSPACE
 	  Otherwise, the governor does not change the frequency
 	  given at the initialization.
 
+config DEVFREQ_GOV_QCOM_ADRENO_TZ
+	tristate "Qualcomm Adreno TrustZone"
+	depends on QCOM_SCM
+	help
+	  Scales the clock of the Adreno GPU as the DCVS algorithm in the
+	  TrustZone of older Qualcomm SoCs, which kgsl uses, decides from
+	  how busy the GPU was.
+
+config DEVFREQ_GOV_QCOM_GPUBW_MON
+	tristate "Qualcomm Adreno GPU bus monitor"
+	help
+	  Hints the Adreno driver, as kgsl does, to vote for the memory bus
+	  a level above or below the one of the GPU frequency from how much
+	  the GPU used and waited for the memory.
+
 config DEVFREQ_GOV_PASSIVE
 	tristate "Passive"
 	help

@@ -68,6 +68,11 @@ void qcom_scm_cpu_power_down(u32 flags);
 int qcom_scm_io_readl(phys_addr_t addr, unsigned int *val);
 int qcom_scm_io_writel(phys_addr_t addr, unsigned int val);
 
+bool qcom_scm_dcvs_core_available(void);
+int qcom_scm_dcvs_init(const u32 *levels, unsigned int n);
+int qcom_scm_dcvs_update(int level, u32 total_time, u32 busy_time);
+int qcom_scm_io_reset(void);
+
 bool qcom_scm_restore_sec_cfg_available(void);
 int qcom_scm_restore_sec_cfg(u32 device_id, u32 spare);
 int qcom_scm_set_gpu_smmu_aperture(unsigned int context_bank);
