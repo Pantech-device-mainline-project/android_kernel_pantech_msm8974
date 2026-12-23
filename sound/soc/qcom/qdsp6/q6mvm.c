@@ -84,6 +84,13 @@ static int q6mvm_set_dual_control(struct q6voice_session *mvm)
 	return q6voice_common_send(mvm, &cmd.hdr);
 }
 
+/* The streams of the modem go by the name of its sessions */
+const char *q6mvm_get_session_name(enum q6voice_path_type path)
+{
+	return q6mvm_session_name(path);
+}
+EXPORT_SYMBOL_GPL(q6mvm_get_session_name);
+
 struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
 {
 	struct vss_imvm_cmd_create_control_session_cmd cmd = { };

@@ -15,6 +15,9 @@ struct q6voice_session;
 
 struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path,
 					     u32 media_type, u32 network_id);
+struct q6voice_session *q6cvs_passive_session_create(enum q6voice_path_type path,
+						     const char *name);
+int q6cvs_record(struct q6voice_session *cvs, bool record);
 int q6cvs_set_media_type(struct q6voice_session *cvs, u32 media_type);
 int q6cvs_set_oob_exchange(struct q6voice_session *cvs, u32 mem_handle,
 			   dma_addr_t enc, dma_addr_t dec, u32 size);

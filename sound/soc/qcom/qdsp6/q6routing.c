@@ -136,7 +136,9 @@
 	{ mix_name, "LPI_MI2S_TX_4", "LPI_MI2S_TX_4" },		\
 	{ mix_name, "LPI_MI2S_TX_5", "LPI_MI2S_TX_5" },		\
 	{ mix_name, "LPI_MI2S_TX_6", "LPI_MI2S_TX_6" },		\
-	{ mix_name, "INT_BT_SCO_TX", "INT_BT_SCO_TX" }
+	{ mix_name, "INT_BT_SCO_TX", "INT_BT_SCO_TX" },		\
+	{ mix_name, "INCALL_RECORD_RX", "INCALL_RECORD_RX" },	\
+	{ mix_name, "INCALL_RECORD_TX", "INCALL_RECORD_TX" }
 
 #define Q6ROUTING_TX_MIXERS(id)						\
 	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX,			\
@@ -356,6 +358,12 @@
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),				\
 	SOC_SINGLE_EXT("INT_BT_SCO_TX", INT_BT_SCO_TX,			\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("INCALL_RECORD_RX", INCALL_RECORD_RX,		\
+		id, 1, 0, msm_routing_get_audio_mixer,			\
+		msm_routing_put_audio_mixer),				\
+	SOC_SINGLE_EXT("INCALL_RECORD_TX", INCALL_RECORD_TX,		\
 		id, 1, 0, msm_routing_get_audio_mixer,			\
 		msm_routing_put_audio_mixer),
 
