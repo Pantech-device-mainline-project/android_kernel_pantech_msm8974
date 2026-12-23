@@ -167,11 +167,38 @@ static void q6voice_session_callback(struct q6voice_session *s,
 	struct aprv2_ibasic_rsp_result_t *result = data->payload;
 	unsigned long flags;
 
-	if (data->hdr.opcode != APR_BASIC_RSP_RESULT)
-		return; /* Not handled here */
+	if (data->hdr.opcode == VSS_IMEMORY_RSP_MAP) {
+		spin_lock_irqsave(&s->lock, flags);
+		if (s->expected_opcode == VSS_IMEMORY_CMD_MAP_PHYSICAL) {
+			s->mem_handle = *(u32 *)data->payload;
+			s->result = 0;
+			s->expected_opcode = 0;
+		}
+		spin_unlock_irqrestore(&s->lock, flags);
+		wake_up(&s->wait);
+		return;
+	}
+
+	if (data->hdr.opcode != APR_BASIC_RSP_RESULT) {
+		void (*event)(struct q6voice_session *, u32, void *);
+
+		event = READ_ONCE(s->event);
+		if (event)
+			event(s, data->hdr.opcode, s->event_priv);
+		return;
+	}
 
 	dev_dbg(s->dev, "basic result: opcode %#x, status: %#x\n",
 		result->opcode, result->status);
+
+	/* Nothing waits on the answers to the notifications */
+	if (result->opcode == VSS_ISTREAM_EVT_OOB_NOTIFY_ENC_BUFFER_CONSUMED ||
+	    result->opcode == VSS_ISTREAM_EVT_OOB_NOTIFY_DEC_BUFFER_READY) {
+		if (result->status)
+			dev_warn_ratelimited(s->dev, "notification %#x failed: %#x\n",
+					     result->opcode, result->status);
+		return;
+	}
 
 	spin_lock_irqsave(&s->lock, flags);
 	if (result->opcode != s->expected_opcode) {
@@ -229,6 +256,22 @@ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *
 	return 0;
 }
 EXPORT_SYMBOL_GPL(q6voice_common_callback);
+
+/* Sends a notification, without waiting on the DSP */
+int q6voice_common_send_nowait(struct q6voice_session *s, struct apr_hdr *hdr)
+{
+	int ret;
+
+	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+	hdr->src_port = s->port;
+	hdr->dest_port = s->handle;
+	hdr->token = 0;
+
+	ret = apr_send_pkt(s->svc->adev, (struct apr_pkt *)hdr);
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(q6voice_common_send_nowait);
 
 int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 {
