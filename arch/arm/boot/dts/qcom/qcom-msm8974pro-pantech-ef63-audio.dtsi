@@ -162,6 +162,15 @@
 			};
 		};
 
+		/* Calls of the apps: the AP gives and takes the PCM of the vocproc */
+		voip-dai-link {
+			link-name = "VoIP";
+
+			cpu {
+				sound-dai = <&q6voicedai VOIP_PCM>;
+			};
+		};
+
 		slim-dai-link {
 			link-name = "SLIM Playback";
 
