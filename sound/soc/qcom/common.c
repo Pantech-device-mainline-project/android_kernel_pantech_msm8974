@@ -301,6 +301,12 @@ int qcom_snd_parse_of(struct snd_soc_card *card)
 				link->no_pcm = 1;
 				link->ignore_pmdown_time = 1;
 			}
+		} else if (platform) {
+			/* DPCM backend of a port without a codec, such as a pseudo port */
+			link->codecs	 = &snd_soc_dummy_dlc;
+			link->num_codecs = 1;
+			link->no_pcm = 1;
+			link->ignore_pmdown_time = 1;
 		} else {
 			/* DPCM frontend */
 			link->codecs	 = &snd_soc_dummy_dlc;

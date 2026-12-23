@@ -9,7 +9,15 @@
 #include "q6cvs.h"
 #include "q6voice-common.h"
 
+#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
 #define VSS_ISTREAM_CMD_CREATE_FULL_CONTROL_SESSION	0x000110F7
+#define VSS_IRECORD_CMD_START				0x000112BE
+#define VSS_IRECORD_CMD_STOP				0x00011237
+
+#define VSS_IRECORD_TAP_POINT_STREAM_END		0x00010F79
+/* The uplink on the left, the downlink on the right, to the port of the downlink */
+#define VSS_IRECORD_PORT_ID_TX_RX			0x8003
+#define VSS_IRECORD_MODE_TX_RX_STEREO			0x00010F7A
 #define VSS_ISTREAM_CMD_SET_MEDIA_TYPE			0x00011186
 #define VSS_ISTREAM_CMD_SET_PACKET_EXCHANGE_MODE	0x0001136A
 #define VSS_ISTREAM_CMD_SET_OOB_PACKET_EXCHANGE_CONFIG	0x0001136B
@@ -47,6 +55,61 @@ struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path,
 	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
 }
 EXPORT_SYMBOL_GPL(q6cvs_session_create);
+
+struct vss_istream_cmd_create_passive_control_session_cmd {
+	struct apr_hdr hdr;
+
+	char name[20];
+} __packed;
+
+/* Takes control of the stream the modem runs as @name, to record it */
+struct q6voice_session *q6cvs_passive_session_create(enum q6voice_path_type path,
+						     const char *name)
+{
+	struct vss_istream_cmd_create_passive_control_session_cmd cmd = { };
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
+	strscpy(cmd.name, name, sizeof(cmd.name));
+
+	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_passive_session_create);
+
+struct vss_irecord_cmd_start_cmd {
+	struct apr_hdr hdr;
+
+	u32 rx_tap_point;
+	u32 tx_tap_point;
+	u16 port_id;
+	u32 mode;
+} __packed;
+
+/*
+ * Has the stream send both sides of the call to the pseudo port of the
+ * downlink, in stereo, as the stock kernel of the EF63 did
+ */
+int q6cvs_record(struct q6voice_session *cvs, bool record)
+{
+	struct vss_irecord_cmd_start_cmd cmd;
+	struct apr_pkt stop;
+
+	if (!record) {
+		stop.hdr.pkt_size = APR_HDR_SIZE;
+		stop.hdr.opcode = VSS_IRECORD_CMD_STOP;
+		return q6voice_common_send(cvs, &stop.hdr);
+	}
+
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = VSS_IRECORD_CMD_START;
+	cmd.rx_tap_point = VSS_IRECORD_TAP_POINT_STREAM_END;
+	cmd.tx_tap_point = VSS_IRECORD_TAP_POINT_STREAM_END;
+	cmd.port_id = VSS_IRECORD_PORT_ID_TX_RX;
+	cmd.mode = VSS_IRECORD_MODE_TX_RX_STEREO;
+
+	return q6voice_common_send(cvs, &cmd.hdr);
+}
+EXPORT_SYMBOL_GPL(q6cvs_record);
 
 struct vss_istream_cmd_set_media_type_cmd {
 	struct apr_hdr hdr;

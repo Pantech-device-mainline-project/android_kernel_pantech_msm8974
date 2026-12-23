@@ -7,6 +7,7 @@
 
 struct q6voice_session;
 
+const char *q6mvm_get_session_name(enum q6voice_path_type path);
 struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path);
 
 int q6mvm_attach(struct q6voice_session *mvm, struct q6voice_session *cvp,

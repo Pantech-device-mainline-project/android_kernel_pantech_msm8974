@@ -52,6 +52,12 @@
 /* internal BT voice ports of the MSM8x74 LPASS (WCNSS PCM link) */
 #define AFE_PORT_ID_INTERNAL_BT_SCO_RX	0x3000
 #define AFE_PORT_ID_INTERNAL_BT_SCO_TX	0x3001
+/* pseudo ports the voice stream records the calls to, the downlink and the uplink */
+#define AFE_PORT_ID_VOICE_RECORD_RX	0x8003
+#define AFE_PORT_ID_VOICE_RECORD_TX	0x8004
+#define AFE_PARAM_ID_PSEUDO_PORT_CONFIG	0x00010219
+#define AFE_API_VERSION_PSEUDO_PORT_CONFIG	0x1
+#define AFE_PSEUDOPORT_TIMING_MODE_TIMER	0x1
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST	0x000100f4
 #define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST	0x000100f6
@@ -633,6 +639,16 @@ struct afe_param_id_internal_bt_fm_cfg {
 	u32	sample_rate;
 } __packed;
 
+/* AFE_PARAM_ID_PSEUDO_PORT_CONFIG */
+struct afe_param_id_pseudo_port_cfg {
+	u32	pseud_port_cfg_minor_version;
+	u16	bit_width;
+	u16	num_channels;
+	u16	data_format;
+	u16	timing_mode;
+	u32	sample_rate;
+} __packed;
+
 union afe_port_config {
 	struct afe_param_id_hdmi_multi_chan_audio_cfg hdmi_multi_ch;
 	struct afe_param_id_slimbus_cfg           slim_cfg;
@@ -641,6 +657,7 @@ union afe_port_config {
 	struct afe_param_id_cdc_dma_cfg	dma_cfg;
 	struct afe_param_id_usb_cfg usb_cfg;
 	struct afe_param_id_internal_bt_fm_cfg int_bt_fm;
+	struct afe_param_id_pseudo_port_cfg pseudo;
 } __packed;
 
 
@@ -992,6 +1009,10 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				INT_BT_SCO_RX, 1, 1},
 	[INT_BT_SCO_TX] = { AFE_PORT_ID_INTERNAL_BT_SCO_TX,
 				INT_BT_SCO_TX, 0, 1},
+	[INCALL_RECORD_RX] = { AFE_PORT_ID_VOICE_RECORD_RX,
+				INCALL_RECORD_RX, 0, 1},
+	[INCALL_RECORD_TX] = { AFE_PORT_ID_VOICE_RECORD_TX,
+				INCALL_RECORD_TX, 0, 1},
 };
 
 static void q6afe_port_free(struct kref *ref)
@@ -1423,6 +1444,27 @@ void q6afe_bt_port_prepare(struct q6afe_port *port, struct q6afe_bt_cfg *cfg)
 	pcfg->int_bt_fm.sample_rate = cfg->sample_rate;
 }
 EXPORT_SYMBOL_GPL(q6afe_bt_port_prepare);
+
+/**
+ * q6afe_pseudo_port_prepare() - Prepare a pseudo port the calls are recorded to.
+ *
+ * @port: Instance of afe port
+ * @cfg: rate and channels of the recording
+ */
+void q6afe_pseudo_port_prepare(struct q6afe_port *port,
+			       struct q6afe_pseudo_cfg *cfg)
+{
+	union afe_port_config *pcfg = &port->port_cfg;
+
+	pcfg->pseudo.pseud_port_cfg_minor_version =
+		AFE_API_VERSION_PSEUDO_PORT_CONFIG;
+	pcfg->pseudo.bit_width = 16;
+	pcfg->pseudo.num_channels = cfg->num_channels;
+	pcfg->pseudo.data_format = 0;
+	pcfg->pseudo.timing_mode = AFE_PSEUDOPORT_TIMING_MODE_TIMER;
+	pcfg->pseudo.sample_rate = cfg->sample_rate;
+}
+EXPORT_SYMBOL_GPL(q6afe_pseudo_port_prepare);
 
 /**
  * q6afe_tdm_port_prepare() - Prepare tdm afe port.
@@ -1895,6 +1937,10 @@ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id)
 	case AFE_PORT_ID_INTERNAL_BT_SCO_RX:
 	case AFE_PORT_ID_INTERNAL_BT_SCO_TX:
 		cfg_type = AFE_PARAM_ID_INTERNAL_BT_FM_CONFIG;
+		break;
+	case AFE_PORT_ID_VOICE_RECORD_RX:
+	case AFE_PORT_ID_VOICE_RECORD_TX:
+		cfg_type = AFE_PARAM_ID_PSEUDO_PORT_CONFIG;
 		break;
 	default:
 		dev_err(dev, "Invalid port id 0x%x\n", port_id);

@@ -750,6 +750,35 @@ static struct snd_soc_dai_driver q6dsp_audio_fe_dais[] = {
 		.id = INT_BT_SCO_TX,
 		.name = "INT_BT_SCO_TX",
 	},
+	{
+		/* MSM8974 pseudo ports the voice stream records the calls to */
+		.capture = {
+			.stream_name = "Voice Downlink Capture",
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
+				 SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 2,
+			.rate_min = 8000,
+			.rate_max = 48000,
+		},
+		.id = INCALL_RECORD_RX,
+		.name = "INCALL_RECORD_RX",
+	},
+	{
+		.capture = {
+			.stream_name = "Voice Uplink Capture",
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
+				 SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 2,
+			.rate_min = 8000,
+			.rate_max = 48000,
+		},
+		.id = INCALL_RECORD_TX,
+		.name = "INCALL_RECORD_TX",
+	},
 };
 
 int q6dsp_audio_ports_of_xlate_dai_name(struct snd_soc_component *component,
@@ -810,6 +839,9 @@ struct snd_soc_dai_driver *q6dsp_audio_ports_set_config(struct device *dev,
 			break;
 		case INT_BT_SCO_RX ... INT_BT_SCO_TX:
 			q6dsp_audio_fe_dais[i].ops = cfg->q6bt_ops;
+			break;
+		case INCALL_RECORD_RX ... INCALL_RECORD_TX:
+			q6dsp_audio_fe_dais[i].ops = cfg->q6pseudo_ops;
 			break;
 		default:
 			break;

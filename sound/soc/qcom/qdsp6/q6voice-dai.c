@@ -564,7 +564,35 @@ static int q6voice_dai_put_acdb_id(struct snd_kcontrol *kcontrol,
 	return ret < 0 ? ret : 1;
 }
 
+static int q6voice_dai_get_record(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = q6voice_dai_data(c->dev)->v;
+
+	ucontrol->value.integer.value[0] = q6voice_get_record(v);
+	return 0;
+}
+
+static int q6voice_dai_put_record(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+	struct q6voice *v = q6voice_dai_data(c->dev)->v;
+	bool record = !!ucontrol->value.integer.value[0];
+	int ret;
+
+	if (record == q6voice_get_record(v))
+		return 0;
+
+	ret = q6voice_set_record(v, record);
+	return ret < 0 ? ret : 1;
+}
+
 static const struct snd_kcontrol_new q6voice_controls[] = {
+	/* The calls go to the INCALL_RECORD_RX pseudo port while on */
+	SOC_SINGLE_BOOL_EXT("Voice Record", 0,
+			    q6voice_dai_get_record, q6voice_dai_put_record),
 	SOC_SINGLE_BOOL_EXT("Voice Tx Mute", 0,
 			    q6voice_dai_get_tx_mute, q6voice_dai_put_tx_mute),
 	SOC_SINGLE_EXT("Voice Rx ACDB ID", SND_SOC_NOPM, 0, 255, 0,
