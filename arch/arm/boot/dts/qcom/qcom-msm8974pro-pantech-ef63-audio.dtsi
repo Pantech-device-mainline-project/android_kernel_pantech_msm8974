@@ -223,6 +223,22 @@
 			};
 		};
 
+		/*
+		 * Recording of the calls: the voice stream sends the uplink and
+		 * the downlink to the pseudo port of the downlink, in stereo
+		 */
+		incall-record-dai-link {
+			link-name = "Incall Record";
+
+			cpu {
+				sound-dai = <&q6afedai INCALL_RECORD_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
 		int-bt-sco-cap-dai-link {
 			link-name = "INT BT-SCO Capture";
 
