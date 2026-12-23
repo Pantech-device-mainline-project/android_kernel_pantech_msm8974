@@ -58,7 +58,7 @@ static int q6voice_dai_startup(struct snd_pcm_substream *substream,
 		return -EINVAL;
 	}
 
-	/* The calls of the AP wait on the ports, see q6voice_dai_voip_prepare() */
+	/* The calls of the AP wait on the ports, see q6voice_dai_path_prepare() */
 	if (path == Q6VOICE_PATH_VOIP)
 		return 0;
 
@@ -67,26 +67,47 @@ static int q6voice_dai_startup(struct snd_pcm_substream *substream,
 
 /*
  * The DSP times the packets of the calls of the AP by the ports of the
- * devices: start these calls once the backends started the ports
+ * devices: start these calls once the backends started the ports. Start
+ * the others again too, after a hw_free.
  */
-static int q6voice_dai_voip_prepare(struct snd_pcm_substream *substream,
+static int q6voice_dai_path_prepare(struct snd_pcm_substream *substream,
 				    struct snd_soc_dai *dai)
 {
 	struct q6voice *v = q6voice_dai_data(dai->dev)->v;
+	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
 	int ret;
 
-	if (q6voice_get_path(dai->driver->id) != Q6VOICE_PATH_VOIP)
-		return 0;
+	if (path == Q6VOICE_PATH_COUNT)
+		return -EINVAL;
 
-	ret = q6voice_set_voip_rate(v, substream->runtime->rate);
-	if (ret) {
-		dev_err(dai->dev, "VoIP: rate %u does not suit the call: %d\n",
-			substream->runtime->rate, ret);
-		return ret;
+	if (path == Q6VOICE_PATH_VOIP) {
+		ret = q6voice_set_voip_rate(v, substream->runtime->rate);
+		if (ret) {
+			dev_err(dai->dev, "VoIP: rate %u does not suit the call: %d\n",
+				substream->runtime->rate, ret);
+			return ret;
+		}
 	}
 
-	ret = q6voice_start(v, Q6VOICE_PATH_VOIP, substream->stream);
+	ret = q6voice_start(v, path, substream->stream);
 	return ret == -EALREADY ? 0 : ret;
+}
+
+/*
+ * The backends stop their ports before the frontend closes, and the DSP
+ * keeps a port it stops under a running vocproc: its next start fails as
+ * already started, and the call stays mute. Stop the call before, on the
+ * hw_free of the frontend, which comes before the one of the backends.
+ */
+static int q6voice_dai_hw_free(struct snd_pcm_substream *substream,
+			       struct snd_soc_dai *dai)
+{
+	struct q6voice *v = q6voice_dai_data(dai->dev)->v;
+	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
+
+	if (path != Q6VOICE_PATH_COUNT)
+		q6voice_stop(v, path, substream->stream);
+	return 0;
 }
 
 static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
@@ -105,7 +126,8 @@ static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
 
 static struct snd_soc_dai_ops q6voice_dai_ops = {
 	.startup = q6voice_dai_startup,
-	.prepare = q6voice_dai_voip_prepare,
+	.prepare = q6voice_dai_path_prepare,
+	.hw_free = q6voice_dai_hw_free,
 	.shutdown = q6voice_dai_shutdown,
 };
 
