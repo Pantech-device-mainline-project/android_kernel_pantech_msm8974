@@ -9,6 +9,7 @@
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
+#include <linux/dma/qcom_bam_dma.h>
 #include <linux/if_arp.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
@@ -16,7 +17,10 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeup.h>
+#include <linux/remoteproc/qcom_rproc.h>
+#include <linux/rtnetlink.h>
 #include <linux/soc/qcom/smem_state.h>
+#include <linux/soc/qcom/smsm.h>
 #include <linux/suspend.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
@@ -87,6 +91,11 @@ struct bam_dmux {
 	DECLARE_BITMAP(remote_channels, BAM_DMUX_NUM_CH);
 	struct work_struct register_netdev_work;
 	struct net_device *netdevs[BAM_DMUX_NUM_CH];
+
+	/* The modem is restarting: nothing of its side is there */
+	bool in_reset;
+	struct notifier_block ssr_nb;
+	void *ssr_cookie;
 };
 
 struct bam_dmux_netdev {
@@ -831,10 +840,16 @@ static int __maybe_unused bam_dmux_runtime_resume(struct device *dev)
 
 	dev_dbg(dev, "runtime resume\n");
 
+	if (READ_ONCE(dmux->in_reset))
+		return -ENETRESET;
+
 	/* Wait until previous power down was acked */
 	if (!wait_for_completion_timeout(&dmux->pc_ack_completion,
 					 BAM_DMUX_REMOTE_TIMEOUT))
 		return -ETIMEDOUT;
+
+	if (READ_ONCE(dmux->in_reset))
+		return -ENETRESET;
 
 	/* Vote for power state */
 	bam_dmux_pc_vote(dmux, true);
@@ -872,6 +887,112 @@ static int __maybe_unused bam_dmux_runtime_resume(struct device *dev)
 	}
 
 	return 0;
+}
+
+/*
+ * The modem crashed or is being stopped.  Its A2 BAM loses its clock once the
+ * modem is halted and an access to it then hangs the bus, so drop everything
+ * of the link without touching the hardware, as the vendor kernels do.  The
+ * modem opens its channels again from scratch once it is back.
+ */
+static void bam_dmux_ssr_down(struct bam_dmux *dmux)
+{
+	struct device *dev = dmux->dev;
+	unsigned long flags;
+	int i;
+
+	WRITE_ONCE(dmux->in_reset, true);
+	disable_irq(dmux->pc_irq);
+
+	/* Release a runtime resume that waits on the modem */
+	complete_all(&dmux->pc_ack_completion);
+	wake_up_all(&dmux->pc_wait);
+
+	rtnl_lock();
+	for (i = 0; i < BAM_DMUX_NUM_CH; ++i)
+		if (dmux->netdevs[i])
+			netif_device_detach(dmux->netdevs[i]);
+	bitmap_zero(dmux->remote_channels, BAM_DMUX_NUM_CH);
+	synchronize_net();
+	cancel_work_sync(&dmux->tx_wakeup_work);
+
+	if (dmux->rx)
+		qcom_bam_dma_remote_down(dmux->rx);
+	bam_dmux_power_off(dmux);
+
+	/* Drop what was queued; each of these holds a runtime PM reference */
+	atomic_long_set(&dmux->tx_deferred_skb, 0);
+	spin_lock_irqsave(&dmux->tx_lock, flags);
+	for (i = 0; i < BAM_DMUX_NUM_SKB; i++) {
+		struct bam_dmux_skb_dma *skb_dma = &dmux->tx_skbs[i];
+
+		if (!skb_dma->skb)
+			continue;
+		if (skb_dma->addr)
+			bam_dmux_skb_dma_unmap(skb_dma, DMA_TO_DEVICE);
+		dev_kfree_skb_any(skb_dma->skb);
+		skb_dma->skb = NULL;
+		pm_runtime_put_noidle(dev);
+	}
+	dmux->tx_next_skb = 0;
+	spin_unlock_irqrestore(&dmux->tx_lock, flags);
+	rtnl_unlock();
+
+	/* Withdraw our power vote; there is nobody to ack it */
+	pm_runtime_disable(dev);
+	if (!pm_runtime_status_suspended(dev)) {
+		qcom_smem_state_update_bits(dmux->pc, dmux->pc_mask, 0);
+		pm_runtime_set_suspended(dev);
+	}
+	complete_all(&dmux->pc_ack_completion);
+
+	/* The restarted modem expects our ack bit as at boot */
+	qcom_smem_state_update_bits(dmux->pc_ack, dmux->pc_ack_mask, 0);
+	dmux->pc_ack_state = false;
+
+	if (dmux->pc_state)
+		pm_relax(dev);
+}
+
+static void bam_dmux_ssr_up(struct bam_dmux *dmux)
+{
+	struct device *dev = dmux->dev;
+	bool state = false;
+
+	/* The bits of the modem are still those from before it went down */
+	irq_get_irqchip_state(dmux->pc_irq, IRQCHIP_STATE_LINE_LEVEL, &state);
+	dmux->pc_state = state;
+	if (state)
+		pm_stay_awake(dev);
+
+	complete_all(&dmux->pc_ack_completion);
+	WRITE_ONCE(dmux->in_reset, false);
+	pm_runtime_enable(dev);
+	enable_irq(dmux->pc_irq);
+}
+
+static int bam_dmux_ssr_notify(struct notifier_block *nb, unsigned long event,
+			       void *data)
+{
+	struct bam_dmux *dmux = container_of(nb, struct bam_dmux, ssr_nb);
+
+	switch (event) {
+	case QCOM_SSR_BEFORE_SHUTDOWN:
+		if (!dmux->in_reset)
+			bam_dmux_ssr_down(dmux);
+		break;
+	case QCOM_SSR_AFTER_SHUTDOWN:
+		/* Let the restarted modem raise its power request again */
+		if (dmux->in_reset)
+			qcom_smsm_reset_remote_state(dmux->pc_irq);
+		break;
+	case QCOM_SSR_BEFORE_POWERUP:
+		if (dmux->in_reset)
+			bam_dmux_ssr_up(dmux);
+		break;
+	}
+
+	return NOTIFY_DONE;
 }
 
 static int bam_dmux_probe(struct platform_device *pdev)
@@ -956,6 +1077,14 @@ static int bam_dmux_probe(struct platform_device *pdev)
 			bam_dmux_power_off(dmux);
 	}
 
+	dmux->ssr_nb.notifier_call = bam_dmux_ssr_notify;
+	dmux->ssr_cookie = qcom_register_ssr_notifier("mpss", &dmux->ssr_nb);
+	if (IS_ERR(dmux->ssr_cookie)) {
+		dev_warn(dev, "No modem restart notifications: %pe\n",
+			 dmux->ssr_cookie);
+		dmux->ssr_cookie = NULL;
+	}
+
 	return 0;
 
 err_disable_pm:
@@ -971,6 +1100,9 @@ static void bam_dmux_remove(struct platform_device *pdev)
 	struct device *dev = dmux->dev;
 	LIST_HEAD(list);
 	int i;
+
+	if (dmux->ssr_cookie)
+		qcom_unregister_ssr_notifier(dmux->ssr_cookie, &dmux->ssr_nb);
 
 	/* Unregister network interfaces */
 	cancel_work_sync(&dmux->register_netdev_work);
