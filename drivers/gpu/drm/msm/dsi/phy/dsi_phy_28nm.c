@@ -6,6 +6,7 @@
 #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/of.h>
 
 #include "dsi_phy.h"
 #include "dsi.xml.h"
@@ -794,6 +795,41 @@ static void dsi_28nm_phy_regulator_ctrl(struct msm_dsi_phy *phy, bool enable)
 		dsi_28nm_phy_regulator_enable_dcdc(phy);
 }
 
+/*
+ * Vendor kernels and their boot loaders do not compute the D-PHY timings of
+ * some panels but program a table of the panel, qcom,mdss-dsi-panel-timings
+ * (TIMING_CTRL_0 to 11) with qcom,mdss-dsi-t-clk-pre and -post. A board can
+ * give the same here to run the link as the vendor kernel does. The table is
+ * of the link rate of the vendor's mode.
+ */
+static void dsi_28nm_phy_fixed_timing(struct msm_dsi_phy *phy,
+				      struct msm_dsi_dphy_timing *timing)
+{
+	struct device_node *np = phy->pdev->dev.of_node;
+	u8 t[12], cp[2];
+
+	if (of_property_read_u8_array(np, "pantech,dsi-phy-timings", t, ARRAY_SIZE(t)))
+		return;
+
+	timing->clk_zero = t[0] | (t[3] & 0x1) << 8;
+	timing->clk_trail = t[1];
+	timing->clk_prepare = t[2];
+	timing->hs_exit = t[4];
+	timing->hs_zero = t[5];
+	timing->hs_prepare = t[6];
+	timing->hs_trail = t[7];
+	timing->hs_rqst = t[8];
+	timing->ta_go = t[9] & 0x7;
+	timing->ta_sure = t[9] >> 4 & 0x7;
+	timing->ta_get = t[10] & 0x7;
+
+	if (!of_property_read_u8_array(np, "pantech,dsi-clk-pre-post", cp, ARRAY_SIZE(cp))) {
+		timing->shared_timings.clk_pre = cp[0];
+		timing->shared_timings.clk_post = cp[1];
+		timing->shared_timings.clk_pre_inc_by_2 = false;
+	}
+}
+
 static int dsi_28nm_phy_enable(struct msm_dsi_phy *phy,
 				struct msm_dsi_phy_clk_request *clk_req)
 {
@@ -810,6 +846,7 @@ static int dsi_28nm_phy_enable(struct msm_dsi_phy *phy,
 			      __func__);
 		return -EINVAL;
 	}
+	dsi_28nm_phy_fixed_timing(phy, timing);
 
 	writel(0xff, base + REG_DSI_28nm_PHY_STRENGTH_0);
 
