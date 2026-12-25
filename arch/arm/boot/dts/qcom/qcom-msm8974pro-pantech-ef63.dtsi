@@ -126,10 +126,6 @@
 	attach-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
 };
 
-&pm8941_vib {
-	status = "okay";
-};
-
 &fpc1080_default {
 	/* Driven by the board; the bias is left as the bootloader set it */
 	attach-pins {

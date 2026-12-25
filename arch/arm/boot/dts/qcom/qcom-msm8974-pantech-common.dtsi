@@ -242,6 +242,11 @@
 	};
 };
 
+/* The vibration motor; the ISA1200 in some vendor trees is not fitted */
+&pm8941_vib {
+	status = "okay";
+};
+
 &imem {
 	reboot-mode {
 		mode-normal = <0x77665501>;
