@@ -2195,7 +2195,16 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 	 */
 	pm_runtime_get_sync(&msm_host->pdev->dev);
 	dsi_wait4cmd_mdp_idle(msm_host);
-	cfg_hnd->ops->link_clk_set_rate(msm_host);
+	/*
+	 * While the host is on, the link clocks have their rates. Setting
+	 * them again is not a no-op: the PLL does not give the pixel clock
+	 * of the mode to the hertz, so the clock core rewrites the running
+	 * pixel RCG for each command, and the picture of a video mode panel
+	 * breaks up with each brightness step. The vendor kernel only turns
+	 * the clocks on for a command.
+	 */
+	if (!(msm_host->power_on && msm_host->enabled))
+		cfg_hnd->ops->link_clk_set_rate(msm_host);
 	cfg_hnd->ops->link_clk_enable(msm_host);
 
 	/* TODO: vote for bus bandwidth */
