@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Audio of the Pantech VEGA Iron 2 (EF63): the WCD9320 (Taiko) codec on the
+ * Audio of the Pantech MSM8974 phones: the WCD9320 (Taiko) codec on the
  * SLIMbus of the ADSP, which plays and records through the QDSP6 services.
  * The codec drives the earpiece, the headset and, through its own class-D
  * amplifier, the speaker.
@@ -103,9 +103,9 @@
 };
 
 / {
-	sound {
+	/* The model, the name of the card, is the board's */
+	sound: sound {
 		compatible = "qcom,apq8096-sndcard";
-		model = "ef63-taiko";
 		audio-routing = "RX_BIAS", "MCLK",
 				"LDO_H", "MCLK",
 				"AMIC1", "MIC BIAS1 Internal1",
