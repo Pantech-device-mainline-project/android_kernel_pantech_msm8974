@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Secret Up of SK Telecom (IM-A900S, EF60S)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974-pantech-ef60.dtsi"
+
+/ {
+	model = "Pantech VEGA Secret Up (IM-A900S)";
+	compatible = "pantech,ef60s", "pantech,ef60", "qcom,msm8974";
+
+	/* TP2.0, as the vendor kernel */
+	qcom,board-id = <606 0>;
+};

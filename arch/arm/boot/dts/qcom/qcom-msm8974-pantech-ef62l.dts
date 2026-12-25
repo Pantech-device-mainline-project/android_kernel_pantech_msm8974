@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Secret Up of LG U+ (IM-A900L, EF62L)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974-pantech-ef60.dtsi"
+
+/ {
+	model = "Pantech VEGA Secret Up (IM-A900L)";
+	compatible = "pantech,ef62l", "pantech,ef60", "qcom,msm8974";
+
+	/* TP2.0, as the vendor kernel */
+	qcom,board-id = <626 0>;
+};

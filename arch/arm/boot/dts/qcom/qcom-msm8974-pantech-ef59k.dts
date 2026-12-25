@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Secret Note of KT (IM-A890K, EF59K)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974-pantech-ef59.dtsi"
+
+/ {
+	model = "Pantech VEGA Secret Note (IM-A890K)";
+	compatible = "pantech,ef59k", "pantech,ef59", "qcom,msm8974";
+
+	/* TP2.0, as the vendor kernel */
+	qcom,board-id = <5926 0>;
+};

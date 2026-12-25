@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Secret Up of KT (IM-A900K, EF61K)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974-pantech-ef60.dtsi"
+
+/ {
+	model = "Pantech VEGA Secret Up (IM-A900K)";
+	compatible = "pantech,ef61k", "pantech,ef60", "qcom,msm8974";
+
+	/* TP2.0, as the vendor kernel */
+	qcom,board-id = <616 0>;
+};
