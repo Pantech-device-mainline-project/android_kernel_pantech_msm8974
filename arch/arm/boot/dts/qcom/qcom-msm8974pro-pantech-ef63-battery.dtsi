@@ -6,9 +6,7 @@
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
 
-#include <dt-bindings/clock/qcom,gcc-msm8974.h>
 #include <dt-bindings/gpio/gpio.h>
-#include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 
@@ -23,27 +21,16 @@
 	};
 };
 
-&soc {
-	/* BLSP1 QUP5, not in the SoC dtsi; carries the fuel gauge */
-	blsp1_i2c5: i2c@f9927000 {
-		compatible = "qcom,i2c-qup-v2.1.1";
-		reg = <0xf9927000 0x1000>;
-		interrupts = <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>;
-		clocks = <&gcc GCC_BLSP1_QUP5_I2C_APPS_CLK>, <&gcc GCC_BLSP1_AHB_CLK>;
-		clock-names = "core", "iface";
-		pinctrl-0 = <&blsp1_i2c5_default>;
-		pinctrl-names = "default";
-		#address-cells = <1>;
-		#size-cells = <0>;
+&blsp1_i2c5 {
+	status = "okay";
 
-		fuel_gauge: fuel-gauge@36 {
-			compatible = "maxim,max17058";
-			reg = <0x36>;
-			maxim,double-soc;
-			maxim,rcomp = /bits/ 8 <0x5e>;
-			monitored-battery = <&battery>;
-			power-supplies = <&charger>;
-		};
+	fuel_gauge: fuel-gauge@36 {
+		compatible = "maxim,max17058";
+		reg = <0x36>;
+		maxim,double-soc;
+		maxim,rcomp = /bits/ 8 <0x5e>;
+		monitored-battery = <&battery>;
+		power-supplies = <&charger>;
 	};
 };
 
@@ -100,12 +87,5 @@
 		drive-strength = <2>;
 		bias-pull-up;
 		output-high;
-	};
-
-	blsp1_i2c5_default: blsp1-i2c5-default-state {
-		pins = "gpio25", "gpio26";
-		function = "blsp_i2c5";
-		drive-strength = <2>;
-		bias-disable;
 	};
 };
