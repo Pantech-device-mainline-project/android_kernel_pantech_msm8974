@@ -47,6 +47,8 @@
 #define CFG_FLOAT_VOLTAGE_FLOAT_MASK		0x3f
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_MASK	0xc0
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_SHIFT	6
+#define CFG_CHG_CTRL				0x04
+#define CFG_CHG_CTRL_APSD_EN			BIT(2)
 #define CFG_STAT				0x05
 #define CFG_STAT_DISABLED			BIT(5)
 #define CFG_STAT_ACTIVE_HIGH			BIT(7)
@@ -99,6 +101,8 @@
 #define CMD_A_OTG_ENABLED			BIT(4)
 #define CMD_A_ALLOW_WRITE			BIT(7)
 #define CMD_B					0x31
+#define CMD_B_HC_MODE				BIT(0)
+#define CMD_B_USB5				BIT(1)
 #define CMD_C					0x33
 
 /* Interrupt Status registers */
@@ -143,6 +147,7 @@
  * @mains_online: is AC/DC input connected
  * @usb_online: is USB input connected
  * @irq_unsupported: is interrupt unsupported by SMB hardware
+ * @hw_ready: the device is set up, a supply may change the USB mode
  * @usb_vbus_enabled: is USB VBUS powered by SMB charger
  * @max_charge_current: maximum current (in uA) the battery can be charged
  * @max_charge_voltage: maximum voltage (in uV) the battery can be charged
@@ -203,6 +208,7 @@ struct smb347_charger {
 	bool			mains_online;
 	bool			usb_online;
 	bool			irq_unsupported;
+	bool			hw_ready;
 	bool			usb_vbus_enabled;
 
 	unsigned int		max_charge_current;
@@ -494,6 +500,57 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 	return 0;
 }
 
+static int smb347_set_writable(struct smb347_charger *smb, bool writable,
+			       bool irq_toggle);
+
+/*
+ * A supply that tells the kind of USB port (BC 1.2 by the USB controller)
+ * gives the current to draw: 100 or 500 mA in the USB modes, more in the
+ * high current mode, within the limit of the platform. Without one the
+ * charger stays in the mode it came up in.
+ */
+static void smb347_external_power_changed(struct power_supply *psy)
+{
+	struct smb347_charger *smb = power_supply_get_drvdata(psy);
+	union power_supply_propval val;
+	unsigned int cmd_b = 0;
+	int limit, ret;
+
+	if (!smb->hw_ready ||
+	    power_supply_get_property_from_supplier(psy,
+						    POWER_SUPPLY_PROP_CURRENT_MAX,
+						    &val))
+		return;
+
+	if (val.intval > 500000) {
+		limit = val.intval;
+		if (smb->usb_hc_current_limit)
+			limit = min(limit, (int)smb->usb_hc_current_limit);
+
+		ret = current_to_hw(icl_tbl[smb->id], ARRAY_SIZE(icl_tbl[smb->id]),
+				    limit);
+		if (ret >= 0 && !smb347_set_writable(smb, true, false)) {
+			regmap_update_bits(smb->regmap, CFG_CURRENT_LIMIT,
+					   CFG_CURRENT_LIMIT_USB_MASK, ret);
+			smb347_set_writable(smb, false, false);
+		}
+		cmd_b = CMD_B_HC_MODE;
+	} else if (val.intval >= 500000) {
+		cmd_b = CMD_B_USB5;
+	}
+
+	ret = regmap_update_bits(smb->regmap, CMD_B, CMD_B_HC_MODE | CMD_B_USB5,
+				 cmd_b);
+	if (ret < 0)
+		dev_err(smb->dev, "failed to set the USB mode: %d\n", ret);
+
+	/* the cable may have come or gone, the IRQ line is optional */
+	if (smb347_update_ps_status(smb) > 0) {
+		smb347_start_stop_charging(smb);
+		power_supply_changed(psy);
+	}
+}
+
 static int smb347_set_voltage_limits(struct smb347_charger *smb)
 {
 	int ret;
@@ -774,6 +831,17 @@ static int smb347_hw_init(struct smb347_charger *smb)
 				 val);
 	if (ret < 0)
 		goto fail;
+
+	/*
+	 * Automatic Power Source Detection on the data lines of a USB
+	 * controller that also does it gets in its way.
+	 */
+	if (device_property_read_bool(smb->dev, "summit,disable-apsd")) {
+		ret = regmap_clear_bits(smb->regmap, CFG_CHG_CTRL,
+					CFG_CHG_CTRL_APSD_EN);
+		if (ret < 0)
+			goto fail;
+	}
 
 	/* Disable Automatic Power Source Detection (APSD) interrupt. */
 	ret = regmap_update_bits(smb->regmap, CFG_PIN, CFG_PIN_EN_APSD_IRQ, 0);
@@ -1212,6 +1280,7 @@ static bool smb347_readable_reg(struct device *dev, unsigned int reg)
 	case CFG_CHARGE_CURRENT:
 	case CFG_CURRENT_LIMIT:
 	case CFG_FLOAT_VOLTAGE:
+	case CFG_CHG_CTRL:
 	case CFG_STAT:
 	case CFG_PIN:
 	case CFG_THERM:
@@ -1510,6 +1579,7 @@ static const struct power_supply_desc smb347_mains_desc = {
 static const struct power_supply_desc smb347_usb_desc = {
 	.name		= "smb347-usb",
 	.type		= POWER_SUPPLY_TYPE_USB,
+	.external_power_changed = smb347_external_power_changed,
 	.get_property	= smb347_get_property,
 	.properties	= smb347_properties,
 	.num_properties	= ARRAY_SIZE(smb347_properties),
@@ -1591,6 +1661,10 @@ static int smb347_probe(struct i2c_client *client)
 		smb347_irq_disable(smb);
 		return PTR_ERR(smb->usb_rdev);
 	}
+
+	smb->hw_ready = true;
+	if (smb->usb)
+		smb347_external_power_changed(smb->usb);
 
 	return 0;
 }
