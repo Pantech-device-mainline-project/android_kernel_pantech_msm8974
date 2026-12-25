@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Secret Note (EF59): the board that the S, K and L variants
+ * share. What the Pantech MSM8974 phones share is in
+ * qcom-msm8974-pantech-common.dtsi.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include "qcom-msm8974-v2.2.dtsi"
+#include "qcom-msm8974-pantech-common.dtsi"
+
+/ {
+	/* The aboot picks the DTB by these and by the board id of the variant */
+	qcom,msm-id = <126 0x20002>, <185 0x20002>, <186 0x20002>;
+};
+
+&usb3 {
+	qcom,hsphy-init = <0x00f19ba4>;
+	extcon = <&usb_id>, <&usb_id>;
+};
+
+/* VBUS from the USB charging path of the PMIC, whose charger is unused */
+&usb_id {
+	interrupts = <0x0 0x9 0 IRQ_TYPE_EDGE_BOTH>,
+		     <0x0 0x13 1 IRQ_TYPE_EDGE_BOTH>;
+	interrupt-names = "usb_id", "usb_vbus";
+};
+
+#include "qcom-msm8974-pantech-r63311-panel.dtsi"
+
+&mdss_dsi0_phy {
+	/* qcom,mdss-dsi-t-clk-pre and -post */
+	pantech,dsi-clk-pre-post = /bits/ 8 <0x3a 0x1e>;
+};
+
+&panel {
+	compatible = "pantech,ef59-r63311";
+};

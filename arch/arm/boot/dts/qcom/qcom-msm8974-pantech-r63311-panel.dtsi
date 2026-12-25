@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The Renesas R63311 1080p LCD of the Pantech VEGA Secret Note (EF59) and
+ * VEGA Secret Up (EF60), in video mode on DSI0, its backlight driven by the
+ * panel (DCS 51h) behind an enable line. Each board names its panel, whose
+ * init sequence and timings differ, and the clk-pre of its DSI PHY.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	/*
+	 * The external supplies of the LCD, vendor lcd_vcip_ext_reg,
+	 * lcd_vddio_ext_reg and lcd_vddio_ext_reg_switch. Left on by the boot
+	 * loader, with its splash.
+	 */
+	vreg_panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vci";
+		gpio = <&tlmm 34 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	vreg_panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vddio";
+		gpio = <&tlmm 14 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	vreg_panel_vddio_sw: regulator-panel-vddio-sw {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vddio-sw";
+		gpio = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+};
+
+/* The splash of the aboot stays on up to the first frame of the display */
+&cont_splash_mem {
+	iommu-addresses = <&mdp 0x03200000 0x1e00000>;
+};
+
+&mdp {
+	memory-region = <&cont_splash_mem>;
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8941_l2>;
+	vddio-supply = <&pm8941_l12>;
+
+	status = "okay";
+
+	panel: panel@0 {
+		reg = <0>;
+
+		reset-gpios = <&tlmm 13 GPIO_ACTIVE_LOW>;
+		backlight-enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		vci-supply = <&vreg_panel_vci>;
+		vddio-supply = <&vreg_panel_vddio>;
+		vddio-sw-supply = <&vreg_panel_vddio_sw>;
+
+		pinctrl-0 = <&panel_reset_default>, <&panel_power_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vddio-supply = <&pm8941_l12>;
+
+	/* qcom,mdss-dsi-panel-timings, as the boot loader */
+	pantech,dsi-phy-timings = /bits/ 8 <0xb0 0x23 0x1b 0x00 0x94 0x93
+					    0x1e 0x25 0x15 0x03 0x04 0x00>;
+
+	status = "okay";
+};
+
+&tlmm {
+	panel_reset_default: panel-reset-state {
+		pins = "gpio13";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_power_default: panel-power-state {
+		pins = "gpio14", "gpio34", "gpio57", "gpio69";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
