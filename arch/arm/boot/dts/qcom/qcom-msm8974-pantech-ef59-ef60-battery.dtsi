@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Charging of the Pantech VEGA Secret Note (EF59) and VEGA Secret Up (EF60):
- * the SMB347 charger, which also boosts VBUS for USB host mode. It sits on
- * GPIO lines without pull-ups of the board, where the vendor kernel
- * bit-banged it, and has no interrupt line: the PMIC tells VBUS, the USB
- * controller the kind of port.
+ * the SMB347 charger, which also boosts VBUS for USB host mode, and the
+ * MAX17058 fuel gauge, whose RCOMP each board sets. The charger sits on GPIO
+ * lines without pull-ups of the board, where the vendor kernel bit-banged
+ * it, and has no interrupt line: the PMIC tells VBUS, the USB controller the
+ * kind of port.
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
@@ -50,6 +51,18 @@
 				regulator-max-microamp = <750000>;
 			};
 		};
+	};
+};
+
+&blsp1_i2c5 {
+	status = "okay";
+
+	fuel_gauge: fuel-gauge@36 {
+		compatible = "maxim,max17058";
+		reg = <0x36>;
+		maxim,double-soc;
+		monitored-battery = <&battery>;
+		power-supplies = <&charger>;
 	};
 };
 

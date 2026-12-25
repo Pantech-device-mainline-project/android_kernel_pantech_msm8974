@@ -120,6 +120,11 @@
 #include "qcom-msm8974-pantech-ef59-ef60-battery.dtsi"
 #include "qcom-msm8974-pantech-r63311-panel.dtsi"
 
+/* The vendor OEM_BATTERY_STD_RCOMP of the EF60 */
+&fuel_gauge {
+	maxim,rcomp = /bits/ 8 <0x51>;
+};
+
 &mdss_dsi0_phy {
 	/* qcom,mdss-dsi-t-clk-pre and -post */
 	pantech,dsi-clk-pre-post = /bits/ 8 <0x36 0x1e>;
