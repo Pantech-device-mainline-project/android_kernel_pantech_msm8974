@@ -814,6 +814,16 @@ config DRM_PANEL_PANASONIC_VVX10F034N00
 	  WUXGA (1920x1200) Novatek NT1397-based DSI panel as found in some
 	  Xperia Z2 tablets
 
+config DRM_PANEL_PANTECH_R63311
+	tristate "Renesas R63311 video mode panels of the Pantech MSM8974 phones"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here if you want to enable support for the Renesas R63311
+	  based 1080p LCD panels of the Pantech VEGA Secret Note (EF59) and
+	  VEGA Secret Up (EF60), in video mode on four DSI lanes.
+
 config DRM_PANEL_RASPBERRYPI_TOUCHSCREEN
 	tristate "Raspberry Pi 7-inch touchscreen panel"
 	depends on DRM_MIPI_DSI
