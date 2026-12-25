@@ -357,6 +357,14 @@ struct mxt_data {
 
 	u32 wakeup_method;
 
+	/* Mode configurations (normal, glove, pen) applied in RAM */
+	unsigned int touch_mode;
+	bool pen_text;
+	bool cover_closed;
+	bool stopped;
+	unsigned long t100_down;	/* T100 touches on the screen */
+	unsigned long t15_down;		/* T15 keys reported pressed */
+
 	struct touchscreen_properties prop;
 };
 
@@ -902,7 +910,16 @@ static void mxt_proc_t15_messages(struct mxt_data *data, u8 *message)
 {
 	struct input_dev *input_dev = data->input_dev;
 	unsigned long keystates = get_unaligned_le32(&message[2]);
+	unsigned long pressed = keystates & ~data->t15_down;
 	int key;
+
+	/*
+	 * Keys under the panel: a press is dropped while a finger is on the
+	 * screen or the cover is shut, as the vendor driver did.
+	 */
+	if (data->t100_down || data->cover_closed)
+		keystates &= ~pressed;
+	data->t15_down = keystates;
 
 	for (key = 0; key < data->t15_num_keys; key++)
 		input_report_key(input_dev, data->t15_keymap[key],
@@ -1002,6 +1019,13 @@ static void mxt_proc_t100_message(struct mxt_data *data, u8 *message)
 		pressure = MXT_PRESSURE_DEFAULT;
 
 	input_mt_slot(input_dev, id);
+
+	if (id < BITS_PER_LONG) {
+		if ((status & MXT_T100_DETECT) && type != MXT_T100_TYPE_HOVERING_FINGER)
+			__set_bit(id, &data->t100_down);
+		else
+			__clear_bit(id, &data->t100_down);
+	}
 
 	if (status & MXT_T100_DETECT) {
 		dev_dbg(dev, "[%u] type:%u x:%u y:%u a:%02X p:%02X v:%02X\n",
@@ -1540,13 +1564,87 @@ static int mxt_init_t7_power_cfg(struct mxt_data *data);
  *   <SIZE> - 2-byte object size as hex
  *   <CONTENTS> - array of <SIZE> 1-byte hex values
  */
+/* The header of an OBP_RAW file in cfg->raw: magic, information block, CRCs */
+static int mxt_parse_cfg_header(struct mxt_data *data, struct mxt_cfg *cfg,
+				u32 *info_crc, u32 *config_crc)
+{
+	struct device *dev = &data->client->dev;
+	int offset;
+	int i;
+
+	if (strncmp(cfg->raw, MXT_CFG_MAGIC, strlen(MXT_CFG_MAGIC))) {
+		dev_err(dev, "Unrecognised config file\n");
+		return -EINVAL;
+	}
+
+	cfg->raw_pos = strlen(MXT_CFG_MAGIC);
+
+	/* Load information block and check */
+	for (i = 0; i < sizeof(struct mxt_info); i++) {
+		if (sscanf(cfg->raw + cfg->raw_pos, "%hhx%n",
+			   (unsigned char *)&cfg->info + i, &offset) != 1) {
+			dev_err(dev, "Bad format\n");
+			return -EINVAL;
+		}
+
+		cfg->raw_pos += offset;
+	}
+
+	if (cfg->info.family_id != data->info->family_id) {
+		dev_err(dev, "Family ID mismatch!\n");
+		return -EINVAL;
+	}
+
+	if (cfg->info.variant_id != data->info->variant_id) {
+		dev_err(dev, "Variant ID mismatch!\n");
+		return -EINVAL;
+	}
+
+	/* Read CRCs */
+	if (sscanf(cfg->raw + cfg->raw_pos, "%x%n", info_crc, &offset) != 1) {
+		dev_err(dev, "Bad format: failed to parse Info CRC\n");
+		return -EINVAL;
+	}
+	cfg->raw_pos += offset;
+
+	if (sscanf(cfg->raw + cfg->raw_pos, "%x%n", config_crc, &offset) != 1) {
+		dev_err(dev, "Bad format: failed to parse Config CRC\n");
+		return -EINVAL;
+	}
+	cfg->raw_pos += offset;
+
+	return 0;
+}
+
+/* The configuration memory of the chip, filled from the objects of the file */
+static int mxt_init_cfg_mem(struct mxt_data *data, struct mxt_cfg *cfg)
+{
+	struct device *dev = &data->client->dev;
+
+	cfg->start_ofs = MXT_OBJECT_START +
+			 data->info->object_num * sizeof(struct mxt_object) +
+			 MXT_INFO_CHECKSUM_SIZE;
+
+	if (data->mem_size <= cfg->start_ofs) {
+		dev_err(dev, "Memory size too small: %u < %u\n",
+			data->mem_size, cfg->start_ofs);
+		return -EINVAL;
+	}
+
+	cfg->mem_size = data->mem_size - cfg->start_ofs;
+
+	cfg->mem = kzalloc(cfg->mem_size, GFP_KERNEL);
+	if (!cfg->mem)
+		return -ENOMEM;
+
+	return mxt_prepare_cfg_mem(data, cfg);
+}
+
 static int mxt_update_cfg(struct mxt_data *data, const struct firmware *fw)
 {
 	struct device *dev = &data->client->dev;
-	struct mxt_cfg cfg;
+	struct mxt_cfg cfg = { };
 	int error;
-	int offset;
-	int i;
 	u32 info_crc, config_crc, calculated_crc;
 	u16 crc_start = 0;
 
@@ -1560,46 +1658,9 @@ static int mxt_update_cfg(struct mxt_data *data, const struct firmware *fw)
 
 	mxt_update_crc(data, MXT_COMMAND_REPORTALL, 1);
 
-	if (strncmp(cfg.raw, MXT_CFG_MAGIC, strlen(MXT_CFG_MAGIC))) {
-		dev_err(dev, "Unrecognised config file\n");
-		return -EINVAL;
-	}
-
-	cfg.raw_pos = strlen(MXT_CFG_MAGIC);
-
-	/* Load information block and check */
-	for (i = 0; i < sizeof(struct mxt_info); i++) {
-		if (sscanf(cfg.raw + cfg.raw_pos, "%hhx%n",
-			   (unsigned char *)&cfg.info + i, &offset) != 1) {
-			dev_err(dev, "Bad format\n");
-			return -EINVAL;
-		}
-
-		cfg.raw_pos += offset;
-	}
-
-	if (cfg.info.family_id != data->info->family_id) {
-		dev_err(dev, "Family ID mismatch!\n");
-		return -EINVAL;
-	}
-
-	if (cfg.info.variant_id != data->info->variant_id) {
-		dev_err(dev, "Variant ID mismatch!\n");
-		return -EINVAL;
-	}
-
-	/* Read CRCs */
-	if (sscanf(cfg.raw + cfg.raw_pos, "%x%n", &info_crc, &offset) != 1) {
-		dev_err(dev, "Bad format: failed to parse Info CRC\n");
-		return -EINVAL;
-	}
-	cfg.raw_pos += offset;
-
-	if (sscanf(cfg.raw + cfg.raw_pos, "%x%n", &config_crc, &offset) != 1) {
-		dev_err(dev, "Bad format: failed to parse Config CRC\n");
-		return -EINVAL;
-	}
-	cfg.raw_pos += offset;
+	error = mxt_parse_cfg_header(data, &cfg, &info_crc, &config_crc);
+	if (error)
+		return error;
 
 	/*
 	 * The Info Block CRC is calculated over mxt_info and the object
@@ -1624,24 +1685,9 @@ static int mxt_update_cfg(struct mxt_data *data, const struct firmware *fw)
 			 data->info_crc, info_crc);
 	}
 
-	/* Malloc memory to store configuration */
-	cfg.start_ofs = MXT_OBJECT_START +
-			data->info->object_num * sizeof(struct mxt_object) +
-			MXT_INFO_CHECKSUM_SIZE;
-
-	if (data->mem_size <= cfg.start_ofs) {
-		dev_err(dev, "Memory size too small: %u < %u\n",
-			data->mem_size, cfg.start_ofs);
-		return -EINVAL;
-	}
-
-	cfg.mem_size = data->mem_size - cfg.start_ofs;
-
-	u8 *mem_buf __free(kfree) = cfg.mem = kzalloc(cfg.mem_size, GFP_KERNEL);
-	if (!cfg.mem)
-		return -ENOMEM;
-
-	error = mxt_prepare_cfg_mem(data, &cfg);
+	/* Configuration memory, freed with the raw copy */
+	error = mxt_init_cfg_mem(data, &cfg);
+	u8 *mem_buf __free(kfree) = cfg.mem;
 	if (error)
 		return error;
 
@@ -3047,6 +3093,167 @@ static ssize_t mxt_update_fw_store(struct device *dev,
 	return count;
 }
 
+/*
+ * Touch modes of the Pantech phones: 0 normal, 1 glove (high sensitivity),
+ * 2 pen for letters and 3 pen for drawing, each a complete configuration in
+ * maxtouch-mode<n>.cfg (mode 0: maxtouch.cfg, the one the chip keeps in
+ * NVRAM). In the pen modes, pen_text selects the configuration for writing,
+ * maxtouch-mode<n>-text.cfg. As in the vendor driver the mode lives in RAM
+ * only: it is not backed up, a reset brings the chip back to normal.
+ */
+#define MXT_TOUCH_MODES		4
+
+static int mxt_apply_mode(struct mxt_data *data)
+{
+	struct device *dev = &data->client->dev;
+	const struct firmware *fw;
+	struct mxt_cfg cfg = { };
+	u32 info_crc, config_crc;
+	char name[32];
+	int error;
+
+	if (!data->touch_mode)
+		strscpy(name, MXT_CFG_NAME);
+	else
+		snprintf(name, sizeof(name), "maxtouch-mode%u%s.cfg", data->touch_mode,
+			 data->touch_mode >= 2 && data->pen_text ? "-text" : "");
+
+	error = request_firmware(&fw, name, dev);
+	if (error)
+		return error;
+
+	cfg.raw = kmemdup_nul(fw->data, fw->size, GFP_KERNEL);
+	cfg.raw_size = fw->size;
+	release_firmware(fw);
+	u8 *raw_buf __free(kfree) = cfg.raw;
+	if (!cfg.raw)
+		return -ENOMEM;
+
+	error = mxt_parse_cfg_header(data, &cfg, &info_crc, &config_crc);
+	if (error)
+		return error;
+	if (info_crc != data->info_crc) {
+		dev_err(dev, "%s: not for this chip\n", name);
+		return -EINVAL;
+	}
+
+	error = mxt_init_cfg_mem(data, &cfg);
+	u8 *mem_buf __free(kfree) = cfg.mem;
+	if (error)
+		return error;
+
+	guard(mutex)(&data->input_dev->mutex);
+
+	error = mxt_upload_cfg_mem(data, &cfg);
+	if (error)
+		return error;
+
+	/* the file holds the T7 of a running chip */
+	mxt_init_t7_power_cfg(data);
+	if (data->stopped)
+		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_DEEPSLEEP);
+	else
+		mxt_t6_command(data, MXT_COMMAND_CALIBRATE, 1, false);
+
+	dev_info(dev, "touch mode %u%s\n", data->touch_mode,
+		 data->touch_mode >= 2 && data->pen_text ? " (text)" : "");
+	return 0;
+}
+
+static ssize_t touch_mode_show(struct device *dev, struct device_attribute *attr,
+			       char *buf)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", data->touch_mode);
+}
+
+static ssize_t touch_mode_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+	unsigned int mode, old = data->touch_mode;
+	int error;
+
+	error = kstrtouint(buf, 0, &mode);
+	if (error)
+		return error;
+	if (mode >= MXT_TOUCH_MODES)
+		return -EINVAL;
+	if (!data->input_dev || data->in_bootloader)
+		return -EBUSY;
+
+	data->touch_mode = mode;
+	error = mxt_apply_mode(data);
+	if (error) {
+		data->touch_mode = old;
+		return error;
+	}
+	return count;
+}
+
+static ssize_t pen_text_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", data->pen_text);
+}
+
+static ssize_t pen_text_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+	bool text, old = data->pen_text;
+	int error;
+
+	error = kstrtobool(buf, &text);
+	if (error)
+		return error;
+	if (!data->input_dev || data->in_bootloader)
+		return -EBUSY;
+
+	data->pen_text = text;
+	/* the vendor driver applied it in the pen modes only */
+	if (data->touch_mode >= 2 && text != old) {
+		error = mxt_apply_mode(data);
+		if (error) {
+			data->pen_text = old;
+			return error;
+		}
+	}
+	return count;
+}
+
+static ssize_t cover_show(struct device *dev, struct device_attribute *attr,
+			  char *buf)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", data->cover_closed);
+}
+
+static ssize_t cover_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct mxt_data *data = dev_get_drvdata(dev);
+	bool closed;
+	int error;
+
+	error = kstrtobool(buf, &closed);
+	if (error)
+		return error;
+
+	data->cover_closed = closed;
+	/* the vendor driver recalibrated once the cover opened */
+	if (!closed && data->input_dev && !data->in_bootloader && !data->stopped)
+		mxt_t6_command(data, MXT_COMMAND_CALIBRATE, 1, false);
+	return count;
+}
+
+static DEVICE_ATTR_RW(touch_mode);
+static DEVICE_ATTR_RW(pen_text);
+static DEVICE_ATTR_RW(cover);
 static DEVICE_ATTR(fw_version, S_IRUGO, mxt_fw_version_show, NULL);
 static DEVICE_ATTR(hw_version, S_IRUGO, mxt_hw_version_show, NULL);
 static DEVICE_ATTR(object, S_IRUGO, mxt_object_show, NULL);
@@ -3057,6 +3264,9 @@ static struct attribute *mxt_attrs[] = {
 	&dev_attr_hw_version.attr,
 	&dev_attr_object.attr,
 	&dev_attr_update_fw.attr,
+	&dev_attr_touch_mode.attr,
+	&dev_attr_pen_text.attr,
+	&dev_attr_cover.attr,
 	NULL
 };
 
@@ -3064,6 +3274,7 @@ ATTRIBUTE_GROUPS(mxt);
 
 static void mxt_start(struct mxt_data *data)
 {
+	data->stopped = false;
 	mxt_wakeup_toggle(data->client, true, false);
 
 	switch (data->suspend_mode) {
@@ -3102,6 +3313,7 @@ static void mxt_stop(struct mxt_data *data)
 	}
 
 	mxt_wakeup_toggle(data->client, false, false);
+	data->stopped = true;
 }
 
 static int mxt_input_open(struct input_dev *dev)
