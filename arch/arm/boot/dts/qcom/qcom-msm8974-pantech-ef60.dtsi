@@ -117,6 +117,7 @@
 	interrupt-names = "usb_id", "usb_vbus";
 };
 
+#include "qcom-msm8974-pantech-ef59-ef60-battery.dtsi"
 #include "qcom-msm8974-pantech-r63311-panel.dtsi"
 
 &mdss_dsi0_phy {

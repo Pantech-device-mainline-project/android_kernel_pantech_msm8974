@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Charging of the Pantech VEGA Secret Note (EF59) and VEGA Secret Up (EF60):
+ * the SMB347 charger, which also boosts VBUS for USB host mode. It sits on
+ * GPIO lines without pull-ups of the board, where the vendor kernel
+ * bit-banged it, and has no interrupt line: the PMIC tells VBUS, the USB
+ * controller the kind of port.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/power/summit,smb347-charger.h>
+
+/ {
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-max-design-microvolt = <4350000>;
+		constant-charge-voltage-max-microvolt = <4340000>;
+		constant-charge-current-max-microamp = <2000000>;
+		precharge-current-microamp = <250000>;
+		charge-term-current-microamp = <50000>;
+	};
+
+	i2c-charger {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 83 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 84 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		pinctrl-0 = <&charger_i2c_default>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		charger: charger@6 {
+			compatible = "summit,smb347";
+			reg = <0x6>;
+			monitored-battery = <&battery>;
+			summit,enable-usb-charging;
+			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
+			/* the USB controller tells the kind of port */
+			summit,disable-apsd;
+			/* the vendor limit for a charger */
+			summit,usb-current-limit-microamp = <1800000>;
+
+			/* 5 V to the USB port, for the devices on it */
+			usb_otg_vbus: usb-vbus {
+				regulator-name = "usb_otg_vbus";
+				regulator-min-microamp = <750000>;
+				regulator-max-microamp = <750000>;
+			};
+		};
+	};
+};
+
+&usb3 {
+	vbus-supply = <&usb_otg_vbus>;
+};
+
+&tlmm {
+	charger_i2c_default: charger-i2c-default-state {
+		pins = "gpio83", "gpio84";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
