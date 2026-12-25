@@ -644,6 +644,8 @@ static void fpc1080_stop_capture(struct fpc1080 *fpc)
 /* Called with the lock */
 static int fpc1080_abort_capture(struct fpc1080 *fpc)
 {
+	int ret;
+
 	fpc1080_stop_capture(fpc);
 
 	mutex_lock(&fpc->read_lock);
@@ -652,6 +654,21 @@ static int fpc1080_abort_capture(struct fpc1080 *fpc)
 
 	if (!fpc->present)
 		return -ENODEV;
+
+	ret = fpc1080_reset(fpc);
+	if (ret != -EIO)
+		return ret;
+
+	/*
+	 * Static from the finger can leave the sensor deaf to its reset
+	 * pin; the vendor kernel then took its power away and gave it back.
+	 */
+	dev_warn(&fpc->spi->dev, "no answer to the reset, powering it again\n");
+	fpc1080_power_off(fpc);
+	usleep_range(1000, 2000);
+	ret = fpc1080_power_on(fpc);
+	if (ret)
+		return ret;
 
 	return fpc1080_reset(fpc);
 }
