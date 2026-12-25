@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "qcom-msm8974.dtsi"
 
+/delete-node/ &cpu_opp_table;
+
 / {
 	/*
 	 * The frequencies the vendor kernel scales the Krait cores over, with
 	 * the voltages of its tables for each speed bin (1: 2.27 GHz, 3:
-	 * 2.46 GHz), PVS bin and PVS version of the SoC. A board that has the
-	 * supply of the cores hooks the table up to its CPUs.
+	 * 2.46 GHz), PVS bin and PVS version of the SoC, in place of those of
+	 * the MSM8974. A board that has the supply of the cores hooks the
+	 * table up to its CPUs.
 	 *
 	 * Each core has its own PLL and scales alone, but all four share one
 	 * supply. A voltage is therefore a minimum, up to the highest voltage
@@ -775,72 +778,6 @@
 			opp-microvolt-speed3-pvs15-v1 = <970000 970000 1120000>;
 		};
 
-	};
-
-	/*
-	 * The rates the vendor kernel runs the L2 cache at; the OPPs of the
-	 * cores name the one they need. The cache and the HFPLLs run from
-	 * VDDCX: nominal up to 1113.6 MHz, super turbo above. (The vendor
-	 * kernel lets VDDCX go down to SVS for a cache up to 652.8 MHz; that
-	 * is left out as long as not every user of the rail votes for it.)
-	 */
-	l2_opp_table: opp-table-l2 {
-		compatible = "operating-points-v2";
-
-		l2_opp_300000000: opp-300000000 {
-			opp-hz = /bits/ 64 <300000000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_422400000: opp-422400000 {
-			opp-hz = /bits/ 64 <422400000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_499200000: opp-499200000 {
-			opp-hz = /bits/ 64 <499200000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_576000000: opp-576000000 {
-			opp-hz = /bits/ 64 <576000000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_960000000: opp-960000000 {
-			opp-hz = /bits/ 64 <960000000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_1036800000: opp-1036800000 {
-			opp-hz = /bits/ 64 <1036800000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		l2_opp_1267200000: opp-1267200000 {
-			opp-hz = /bits/ 64 <1267200000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-
-		l2_opp_1497600000: opp-1497600000 {
-			opp-hz = /bits/ 64 <1497600000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-
-		l2_opp_1574400000: opp-1574400000 {
-			opp-hz = /bits/ 64 <1574400000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-
-		l2_opp_1651200000: opp-1651200000 {
-			opp-hz = /bits/ 64 <1651200000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-
-		l2_opp_1728000000: opp-1728000000 {
-			opp-hz = /bits/ 64 <1728000000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
 	};
 };
 
