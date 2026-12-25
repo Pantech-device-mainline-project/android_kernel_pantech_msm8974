@@ -39,17 +39,6 @@
 	status = "okay";
 };
 
-/* As downstream: the secure MDP context makes TZ set up its page tables */
-&mdp_iommu {
-	ranges = <0 0xfd930000 0x3000>;
-
-	iommu-ctx@1000 {
-		compatible = "qcom,msm-iommu-v1-sec";
-		reg = <0x1000 0x1000>;
-		interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
-	};
-};
-
 &mdss_dsi0 {
 	vdda-supply = <&pm8941_l2>;
 	vddio-supply = <&pm8941_l12>;
