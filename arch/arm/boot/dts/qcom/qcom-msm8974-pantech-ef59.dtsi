@@ -14,6 +14,31 @@
 	/* The aboot picks the DTB by these and by the board id of the variant */
 	qcom,msm-id = <126 0x20002>, <185 0x20002>, <186 0x20002>;
 
+	/* The vendor gpio_switch nodes: the Hall sensor of the cover and the pen slot */
+	switches {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&switches_default>;
+		pinctrl-names = "default";
+
+		event-cover {
+			label = "Smart cover";
+			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <10>;
+			wakeup-source;
+		};
+
+		event-pen {
+			label = "Pen";
+			gpios = <&tlmm 79 GPIO_ACTIVE_HIGH>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_PEN_INSERTED>;
+			debounce-interval = <10>;
+		};
+	};
+
 	/* Touch DVDD switch, vendor GPIO_TOUCH_DVDD */
 	vreg_touch_dvdd: regulator-touch-dvdd {
 		compatible = "regulator-fixed";
@@ -71,6 +96,13 @@
 			drive-strength = <2>;
 			bias-pull-up;
 		};
+	};
+
+	switches_default: switches-default-state {
+		pins = "gpio9", "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	touch_dvdd_default: touch-dvdd-default-state {
