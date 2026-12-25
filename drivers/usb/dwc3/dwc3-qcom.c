@@ -960,6 +960,7 @@ static const enum power_supply_property dwc3_qcom_usb_psy_props[] = {
 
 static char *dwc3_qcom_usb_psy_supplied_to[] = {
 	"bq24190-charger",
+	"smb347-usb",
 };
 
 /* The second extcon, if any, is the one that tells VBUS */
