@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * The NFC controller of the Pantech VEGA Iron 2 (EF63): an NXP PN547 on
+ * The NFC controller of the Pantech MSM8974 phones: an NXP PN547 on
  * BLSP1 QUP6, as the vendor kernel has it (pn547@28 at 400 kHz).
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>

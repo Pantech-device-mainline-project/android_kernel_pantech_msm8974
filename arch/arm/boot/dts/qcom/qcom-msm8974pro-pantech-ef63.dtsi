@@ -186,7 +186,11 @@
 #include "qcom-msm8974pro-pantech-ef63-panel.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-battery.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-leds.dtsi"
-#include "qcom-msm8974pro-pantech-ef63-audio.dtsi"
+#include "qcom-msm8974-pantech-audio.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-camera.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-dmb.dtsi"
-#include "qcom-msm8974pro-pantech-ef63-nfc.dtsi"
+#include "qcom-msm8974-pantech-nfc.dtsi"
+
+&sound {
+	model = "ef63-taiko";
+};
