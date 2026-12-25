@@ -3,24 +3,18 @@
  * Pantech VEGA Iron 2 (EF63): the board that the S, K and L variants share.
  * The parts are split as in the vendor kernel: the board here, the panel,
  * the battery, the LEDs, the sound, the cameras and the T-DMB receiver in
- * files of their own.
+ * files of their own. What the Pantech MSM8974 phones share is in
+ * qcom-msm8974-pantech-common.dtsi.
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
 
 #include "qcom-msm8974pro.dtsi"
-#include "pm8841.dtsi"
-#include "pm8941.dtsi"
-#include <dt-bindings/clock/qcom,gcc-msm8974.h>
-#include <dt-bindings/clock/qcom,mmcc-msm8974.h>
-#include <dt-bindings/reset/qcom,gcc-msm8974.h>
+#include "qcom-msm8974-pantech-common.dtsi"
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
-#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 
 / {
-	chassis-type = "handset";
-
 	/* The aboot picks the DTB by these and by the board id of the variant */
 	qcom,msm-id = <208 0x10000>, <209 0x10000>, <211 0x10000>,
 		      <212 0x10000>, <214 0x10000>, <215 0x10000>,
@@ -32,91 +26,6 @@
 		i2c2 = &blsp1_i2c2;
 		i2c5 = &blsp1_i2c5;
 		i2c10 = &blsp2_i2c4;
-		mmc0 = &sdhc_1;
-		mmc1 = &sdhc_2;
-		serial0 = &blsp2_uart4;
-	};
-
-	chosen {
-		stdout-path = "serial0:115200n8";
-	};
-
-	reserved-memory {
-		/* The splash the aboot shows, kept until a display driver runs */
-		cont_splash_mem: memory@3200000 {
-			reg = <0x03200000 0x1e00000>;
-			no-map;
-		};
-
-		/* The log of a boot that failed, for the next boot to read */
-		ramoops@3e8e0000 {
-			compatible = "ramoops";
-			reg = <0x3e8e0000 0x200000>;
-			console-size = <0x100000>;
-			record-size = <0x10000>;
-			ftrace-size = <0x10000>;
-			pmsg-size = <0x80000>;
-		};
-	};
-
-	gpio-keys {
-		compatible = "gpio-keys";
-
-		pinctrl-0 = <&gpio_keys_default>;
-		pinctrl-names = "default";
-
-		key-volume-down {
-			label = "Volume Down";
-			gpios = <&pm8941_gpios 2 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_VOLUMEDOWN>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-
-		key-volume-up {
-			label = "Volume Up";
-			gpios = <&pm8941_gpios 5 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_VOLUMEUP>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-
-		key-home {
-			label = "Home";
-			gpios = <&pm8941_gpios 7 GPIO_ACTIVE_LOW>;
-			linux,code = <KEY_HOME>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-
-		key-dome {
-			label = "Dome";
-			gpios = <&pm8941_gpios 6 GPIO_ACTIVE_LOW>;
-			linux,code = <251>;
-			wakeup-source;
-			debounce-interval = <15>;
-		};
-	};
-
-	/*
-	 * The boost of the PM8941 that the vendor kernel ran as an SPMI
-	 * regulator: on from the boot, left on until it is described
-	 */
-	vreg_boost: vreg-boost {
-		compatible = "regulator-fixed";
-		regulator-name = "vreg-boost";
-		regulator-min-microvolt = <3150000>;
-		regulator-max-microvolt = <3150000>;
-		regulator-always-on;
-		regulator-boot-on;
-	};
-
-	vreg_vph_pwr: vreg-vph-pwr {
-		compatible = "regulator-fixed";
-		regulator-name = "vph-pwr";
-		regulator-min-microvolt = <3600000>;
-		regulator-max-microvolt = <3600000>;
-		regulator-always-on;
 	};
 
 	/* Touch AVDD and DVDD switches, vendor GPIO_TOUCH_AVDD/DVDD */
@@ -167,40 +76,10 @@
 	};
 };
 
-&soc {
-	/*
-	 * The micro-USB port is wired to the USB3 core, whose PHYs are set
-	 * up through its QSCRATCH space
-	 */
-	usb3: usb@f9200000 {
-		compatible = "qcom,msm8974-dwc3", "qcom,snps-dwc3";
-		reg = <0xf9200000 0x100000>;
-		clocks = <&gcc GCC_SYS_NOC_USB3_AXI_CLK>,
-			 <&gcc GCC_USB30_MASTER_CLK>,
-			 <&gcc GCC_USB30_SLEEP_CLK>,
-			 <&gcc GCC_USB30_MOCK_UTMI_CLK>,
-			 <&rpmcc RPM_SMD_DIFF_CLK>,
-			 <&gcc GCC_USB2A_PHY_SLEEP_CLK>;
-		clock-names = "cfg_noc", "core", "sleep", "mock_utmi", "phy_ref",
-			      "phy_sleep";
-		assigned-clocks = <&gcc GCC_USB30_MOCK_UTMI_CLK>,
-				  <&gcc GCC_USB30_MASTER_CLK>;
-		/* 24 MHz after the branch divider, the period of the core's ref */
-		assigned-clock-rates = <48000000>, <125000000>;
-		snps,ref-clock-period-ns = <41>;
-		interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
-		interrupt-names = "dwc_usb3", "hs_phy_irq";
-
-		qcom,hsphy-init = <0x00f19da4>;
-		/* The HS PHY is routed to this core, not to the HS one */
-		qcom,phy-select = <&tcsr 0xb000 1>;
-
-		dr_mode = "otg";
-		extcon = <&usb_id>, <&charger>;
-		vbus-supply = <&usb_otg_vbus>;
-		maximum-speed = "high-speed";
-	};
+&usb3 {
+	qcom,hsphy-init = <0x00f19da4>;
+	extcon = <&usb_id>, <&charger>;
+	vbus-supply = <&usb_otg_vbus>;
 };
 
 &blsp1_i2c2 {
@@ -243,418 +122,23 @@
  * The fingerprint sensor is in the back cover that is sold with it, not in
  * the phone: GPIO 79 is low when that cover is on.
  */
-&blsp2_spi2 {
-	status = "okay";
-
-	fingerprint@0 {
-		compatible = "fpc,fpc1080";
-		reg = <0>;
-		/*
-		 * The vendor kernel asked for 12 MHz and got the rate below it,
-		 * 9.6 MHz; ours rounds up to 15 MHz, and the IDs read back wrong
-		 */
-		spi-max-frequency = <9600000>;
-		pinctrl-0 = <&fpc1080_default>;
-		pinctrl-names = "default";
-		power-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&tlmm 76 GPIO_ACTIVE_LOW>;
-		irq-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
-		attach-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
-	};
-};
-
-&blsp2_uart4 {
-	pinctrl-0 = <&blsp2_uart4_2wire_default>;
-	status = "okay";
+&fingerprint {
+	attach-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
 };
 
 &pm8941_vib {
 	status = "okay";
 };
 
-/*
- * CPU frequency scaling. The four Krait cores run from one rail, the
- * buck S5 of the PM8841 with S6 to S8 ganged to it as further phases. The
- * vendor kernel sets it through the SAW of the L2 cache; here it is driven
- * over SPMI, which only S5, the master of the gang, takes.
- */
-&cpu0 {
-	operating-points-v2 = <&cpu_opp_table>;
-	cpu-supply = <&pm8841_s5>;
-};
-
-&cpu1 {
-	operating-points-v2 = <&cpu_opp_table>;
-	cpu-supply = <&pm8841_s5>;
-};
-
-&cpu2 {
-	operating-points-v2 = <&cpu_opp_table>;
-	cpu-supply = <&pm8841_s5>;
-};
-
-&cpu3 {
-	operating-points-v2 = <&cpu_opp_table>;
-	cpu-supply = <&pm8841_s5>;
-};
-
-&pm8841_1 {
-	regulators {
-		compatible = "qcom,pm8841-regulators";
-
-		pm8841_s5: s5 {
-			regulator-name = "vdd_krait";
-			regulator-min-microvolt = <725000>;
-			regulator-max-microvolt = <1120000>;
-			regulator-always-on;
-			regulator-boot-on;
-		};
+&fpc1080_default {
+	/* Driven by the board; the bias is left as the bootloader set it */
+	attach-pins {
+		pins = "gpio79";
+		function = "gpio";
 	};
-};
-
-&pm8941_gpios {
-	gpio_keys_default: gpio-keys-active-state {
-		pull-up-pins {
-			pins = "gpio2", "gpio5", "gpio6", "gpio7";
-			function = "normal";
-			input-enable;
-			bias-pull-up;
-			power-source = <PM8941_GPIO_S3>;
-		};
-	};
-};
-
-&imem {
-	reboot-mode {
-		mode-normal = <0x77665501>;
-		mode-bootloader = <0x77665500>;
-		mode-recovery = <0x77665502>;
-	};
-};
-
-&venus {
-	firmware-name = "venus.mbn";
-	status = "okay";
-};
-
-&gpu {
-	status = "okay";
-};
-
-/* The modem */
-&remoteproc_mss {
-	firmware-name = "image/mba.b00", "image/modem.mdt";
-
-	mss-supply = <&pm8841_s3>;
-	mx-supply = <&pm8841_s1>;
-	pll-supply = <&pm8941_l12>;
-
-	status = "okay";
-};
-
-/* Wi-Fi, Bluetooth and FM of the WCN3680, through the Pronto */
-&pronto {
-	/* The MX voltage of v2, 1.2875 V, is out of the range of pm8841_s1 */
-	compatible = "qcom,pronto-v1-pil", "qcom,pronto";
-
-	vddmx-supply = <&pm8841_s1>;
-	vddpx-supply = <&pm8941_s3>;
-
-	/* On the modem partition, mounted under the firmware path */
-	firmware-name = "image/wcnss.mdt";
-
-	pinctrl-0 = <&wcnss_pin_a>;
-	pinctrl-names = "default";
-
-	status = "okay";
-
-	iris {
-		compatible = "qcom,wcn3680";
-
-		vddxo-supply = <&pm8941_l6>;
-		vddrfa-supply = <&pm8941_l11>;
-		vddpa-supply = <&pm8941_l19>;
-		vdddig-supply = <&pm8941_s3>;
-	};
-
-	smd-edge {
-		qcom,remote-pid = <4>;
-		label = "pronto";
-
-		wcnss {
-			status = "okay";
-		};
-	};
-};
-
-&rpm_requests {
-	regulators-0 {
-		compatible = "qcom,rpm-pm8841-regulators";
-
-		pm8841_s1: s1 {
-			regulator-min-microvolt = <675000>;
-			regulator-max-microvolt = <1050000>;
-		};
-
-		pm8841_s3: s3 {
-			regulator-min-microvolt = <1050000>;
-			regulator-max-microvolt = <1050000>;
-		};
-	};
-
-	regulators-1 {
-		compatible = "qcom,rpm-pm8941-regulators";
-
-		vdd_l1_l3-supply = <&pm8941_s1>;
-		vdd_l2_lvs1_2_3-supply = <&pm8941_s3>;
-		vdd_l4_l11-supply = <&pm8941_s1>;
-		vdd_l5_l7-supply = <&pm8941_s2>;
-		vdd_l6_l12_l14_l15-supply = <&pm8941_s2>;
-		vdd_l8_l16_l18_l19-supply = <&vreg_vph_pwr>;
-		vdd_l9_l10_l17_l22-supply = <&vreg_boost>;
-		vdd_l13_l20_l23_l24-supply = <&vreg_boost>;
-		vdd_l21-supply = <&vreg_boost>;
-
-		pm8941_s1: s1 {
-			regulator-min-microvolt = <1300000>;
-			regulator-max-microvolt = <1300000>;
-
-			regulator-always-on;
-			regulator-boot-on;
-		};
-
-		pm8941_s2: s2 {
-			regulator-min-microvolt = <2150000>;
-			regulator-max-microvolt = <2150000>;
-
-			regulator-boot-on;
-		};
-
-		pm8941_s3: s3 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-			regulator-system-load = <154000>;
-
-			regulator-always-on;
-			regulator-boot-on;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l1: l1 {
-			regulator-min-microvolt = <1225000>;
-			regulator-max-microvolt = <1225000>;
-
-			regulator-always-on;
-			regulator-boot-on;
-		};
-
-		pm8941_l2: l2 {
-			regulator-min-microvolt = <1200000>;
-			regulator-max-microvolt = <1200000>;
-		};
-
-		pm8941_l3: l3 {
-			regulator-min-microvolt = <1225000>;
-			regulator-max-microvolt = <1225000>;
-		};
-
-		pm8941_l4: l4 {
-			regulator-min-microvolt = <1225000>;
-			regulator-max-microvolt = <1225000>;
-		};
-
-		pm8941_l5: l5 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-		};
-
-		pm8941_l6: l6 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-
-			/* The USB3 core's HS PHY, which has no driver: in HPM */
-			regulator-always-on;
-			regulator-boot-on;
-			regulator-system-load = <19000>;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l7: l7 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-
-			regulator-boot-on;
-		};
-
-		pm8941_l8: l8 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-		};
-
-		pm8941_l9: l9 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <2950000>;
-		};
-
-		pm8941_l10: l10 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <2950000>;
-		};
-
-		pm8941_l11: l11 {
-			regulator-min-microvolt = <1225000>;
-			regulator-max-microvolt = <1350000>;
-		};
-
-		pm8941_l12: l12 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-
-			regulator-always-on;
-			regulator-boot-on;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l13: l13 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <2950000>;
-
-			regulator-boot-on;
-		};
-
-		pm8941_l14: l14 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <1800000>;
-		};
-
-		pm8941_l15: l15 {
-			regulator-min-microvolt = <2050000>;
-			regulator-max-microvolt = <2050000>;
-		};
-
-		pm8941_l16: l16 {
-			regulator-min-microvolt = <2700000>;
-			regulator-max-microvolt = <2700000>;
-		};
-
-		pm8941_l17: l17 {
-			regulator-min-microvolt = <2850000>;
-			regulator-max-microvolt = <2850000>;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l18: l18 {
-			regulator-min-microvolt = <2850000>;
-			regulator-max-microvolt = <2850000>;
-		};
-
-		pm8941_l19: l19 {
-			regulator-min-microvolt = <2900000>;
-			regulator-max-microvolt = <3350000>;
-		};
-
-		pm8941_l20: l20 {
-			regulator-min-microvolt = <2950000>;
-			regulator-max-microvolt = <2950000>;
-
-			regulator-system-load = <200000>;
-			regulator-allow-set-load;
-			regulator-boot-on;
-		};
-
-		pm8941_l21: l21 {
-			regulator-min-microvolt = <2950000>;
-			regulator-max-microvolt = <2950000>;
-
-			regulator-boot-on;
-		};
-
-		/* The analog supplies of the cameras */
-		pm8941_l22: l22 {
-			regulator-min-microvolt = <2850000>;
-			regulator-max-microvolt = <2850000>;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l23: l23 {
-			regulator-min-microvolt = <2850000>;
-			regulator-max-microvolt = <2850000>;
-			regulator-allow-set-load;
-		};
-
-		pm8941_l24: l24 {
-			regulator-min-microvolt = <3075000>;
-			regulator-max-microvolt = <3075000>;
-
-			/* The USB3 core's HS PHY, which has no driver: in HPM */
-			regulator-always-on;
-			regulator-boot-on;
-			regulator-system-load = <16000>;
-			regulator-allow-set-load;
-		};
-
-		pm8941_lvs2: lvs2 {};
-		pm8941_lvs3: lvs3 {};
-	};
-};
-
-&sdhc_1 {
-	vmmc-supply = <&pm8941_l20>;
-	vqmmc-supply = <&pm8941_s3>;
-
-	pinctrl-names = "default", "sleep";
-	pinctrl-0 = <&sdc1_on>;
-	pinctrl-1 = <&sdc1_off>;
-
-	status = "okay";
-};
-
-&sdhc_2 {
-	vmmc-supply = <&pm8941_l21>;
-	vqmmc-supply = <&pm8941_l13>;
-
-	cd-gpios = <&tlmm 62 GPIO_ACTIVE_LOW>;
-
-	pinctrl-names = "default", "sleep";
-	pinctrl-0 = <&sdc2_on>, <&sdc2_cd_default>;
-	pinctrl-1 = <&sdc2_off>, <&sdc2_cd_default>;
-
-	status = "okay";
 };
 
 &tlmm {
-	blsp2_uart4_2wire_default: blsp2-uart4-2wire-default-state {
-		tx-pins {
-			pins = "gpio53";
-			function = "blsp_uart10";
-			drive-strength = <2>;
-			bias-disable;
-		};
-
-		rx-pins {
-			pins = "gpio54";
-			function = "blsp_uart10";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
-	};
-
-	wcnss_pin_a: wcnss-pin-active-state {
-		wlan-pins {
-			pins = "gpio36", "gpio37", "gpio38", "gpio39", "gpio40";
-			function = "wlan";
-			drive-strength = <6>;
-			bias-pull-down;
-		};
-
-		bt-pins {
-			pins = "gpio35", "gpio43", "gpio44";
-			function = "bt";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
-	};
-
 	tkey_int_default: tkey-int-state {
 		pins = "gpio9";
 		function = "gpio";
@@ -677,34 +161,6 @@
 		bias-disable;
 	};
 
-	sdc1_on: sdc1-on-state {
-		clk-pins {
-			pins = "sdc1_clk";
-			drive-strength = <16>;
-			bias-disable;
-		};
-
-		cmd-data-pins {
-			pins = "sdc1_cmd", "sdc1_data";
-			drive-strength = <10>;
-			bias-pull-up;
-		};
-	};
-
-	sdc2_on: sdc2-on-state {
-		clk-pins {
-			pins = "sdc2_clk";
-			drive-strength = <16>;
-			bias-disable;
-		};
-
-		cmd-data-pins {
-			pins = "sdc2_cmd", "sdc2_data";
-			drive-strength = <10>;
-			bias-pull-up;
-		};
-	};
-
 	touch_avdd_en_default: touch-avdd-en-state {
 		pins = "gpio94";
 		function = "gpio";
@@ -724,42 +180,6 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
-	};
-
-	fpc1080_default: fpc1080-default-state {
-		power-pins {
-			pins = "gpio23";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-disable;
-		};
-
-		reset-pins {
-			pins = "gpio76";
-			function = "gpio";
-			drive-strength = <8>;
-			bias-disable;
-		};
-
-		irq-pins {
-			pins = "gpio77";
-			function = "gpio";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
-
-		/* Driven by the board; the bias is left as the bootloader set it */
-		attach-pins {
-			pins = "gpio79";
-			function = "gpio";
-		};
-	};
-
-	sdc2_cd_default: sdc2-cd-default-state {
-		pins = "gpio62";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
 	};
 };
 
