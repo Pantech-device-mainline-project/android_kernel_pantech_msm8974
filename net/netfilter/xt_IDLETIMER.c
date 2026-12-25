@@ -28,6 +28,7 @@
 #include <linux/kobject.h>
 #include <linux/workqueue.h>
 #include <linux/sysfs.h>
+#include <linux/suspend.h>
 #include <net/net_namespace.h>
 #include <linux/spinlock.h>
 #include <linux/timekeeping.h>
@@ -209,6 +210,58 @@ static void idletimer_tg_expired(struct timer_list *t)
 	idletimer_tg_set_idle(timer);
 	schedule_work(&timer->work);
 }
+
+/*
+ * jiffies stand still while the system sleeps, so a plain timer would only
+ * expire once the system has been awake for its whole timeout again and the
+ * interface would stay "active" across the sleep. Take the time slept off
+ * the plain timers on resume, and expire those it has run out; the alarm
+ * timers count the sleep already.
+ */
+static ktime_t idletimer_suspend_time;
+
+static int idletimer_pm_notify(struct notifier_block *nb, unsigned long event,
+			       void *unused)
+{
+	struct idletimer_tg *timer;
+	unsigned long slept;
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+		idletimer_suspend_time = ktime_get_boottime();
+		return NOTIFY_DONE;
+	case PM_POST_SUSPEND:
+		if (!idletimer_suspend_time)
+			return NOTIFY_DONE;
+		slept = nsecs_to_jiffies(ktime_to_ns(ktime_sub(ktime_get_boottime(),
+							   idletimer_suspend_time)));
+		idletimer_suspend_time = 0;
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	mutex_lock(&list_mutex);
+	list_for_each_entry(timer, &idletimer_tg_list, entry) {
+		unsigned long expires = READ_ONCE(timer->timer.expires);
+
+		if (timer->timer_type & XT_IDLETIMER_ALARM)
+			continue;
+		if (time_after(expires, jiffies + slept)) {
+			mod_timer_pending(&timer->timer, expires - slept);
+		} else if (timer_delete(&timer->timer)) {
+			idletimer_tg_set_idle(timer);
+			schedule_work(&timer->work);
+		}
+	}
+	mutex_unlock(&list_mutex);
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block idletimer_pm_nb = {
+	.notifier_call = idletimer_pm_notify,
+};
 
 static void idletimer_tg_alarmproc(struct alarm *alarm, ktime_t now)
 {
@@ -630,6 +683,8 @@ static int __init idletimer_tg_init(void)
 		goto out_dev;
 	}
 
+	register_pm_notifier(&idletimer_pm_nb);
+
 	return 0;
 out_dev:
 	device_destroy(idletimer_tg_class, MKDEV(0, 0));
@@ -641,6 +696,7 @@ out:
 
 static void __exit idletimer_tg_exit(void)
 {
+	unregister_pm_notifier(&idletimer_pm_nb);
 	xt_unregister_targets(idletimer_tg, ARRAY_SIZE(idletimer_tg));
 
 	device_destroy(idletimer_tg_class, MKDEV(0, 0));
