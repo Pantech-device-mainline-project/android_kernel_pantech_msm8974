@@ -29,6 +29,12 @@ properties:
     type: boolean
     description: Enable charging through USB.
 
+  summit,disable-apsd:
+    type: boolean
+    description:
+      Turn off the Automatic Power Source Detection on the USB data lines,
+      for a USB controller that tells the kind of port itself.
+
   summit,enable-otg-charging:
     type: boolean
     description: Provide power for USB OTG
