@@ -89,6 +89,13 @@ properties:
     items:
       - description: apps SMMU with the Stream-ID mask for Hard-Fail port0
 
+  memory-region:
+    maxItems: 1
+    description:
+      The picture the boot loader still scans out, to be kept on up to the
+      first frame of the operating system. Mapped 1:1 in the IOMMU by its
+      iommu-addresses.
+
   power-domains:
     maxItems: 1
 
