@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MSM8974 v2.0: the Adreno 330 v0 up to 450 MHz
+ * MSM8974 v2.0: the Adreno 330 v1 up to 450 MHz, without the 389 MHz of v2.2
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
 
-#include "qcom-msm8974.dtsi"
-
-&gpu {
-	compatible = "qcom,adreno-330.0", "qcom,adreno";
-};
+#include "qcom-msm8974-v2.dtsi"
 
 /*
  * The bandwidths of the bus levels the vendor kernel gives each GPU rate,
@@ -18,17 +14,17 @@
 &gpu_opp_table {
 	opp-450000000 {
 		opp-hz = /bits/ 64 <450000000>;
-		opp-peak-kBps = <6400000 7600000>;
+		opp-peak-kBps = <7464000 6400000>;
 	};
 
 	opp-320000000 {
 		opp-hz = /bits/ 64 <320000000>;
-		opp-peak-kBps = <4000000 4500000>;
+		opp-peak-kBps = <4912000 5120000>;
 	};
 
 	opp-200000000 {
 		opp-hz = /bits/ 64 <200000000>;
-		opp-peak-kBps = <2200000 3000000>;
+		opp-peak-kBps = <2400000 3000000>;
 	};
 
 	opp-27000000 {
@@ -36,11 +32,4 @@
 		/* the OCMEM is off without any */
 		opp-peak-kBps = <0 3000000>;
 	};
-};
-
-&l2 {
-	compatible = "qcom,krait-l2-cache", "cache";
-	clocks = <&kraitcc 4>;
-	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
-	operating-points-v2 = <&l2_opp_table>;
 };

@@ -5,23 +5,7 @@
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
 
-#include "qcom-msm8974.dtsi"
-
-&saw0 {
-	compatible = "qcom,msm8974-v2-saw2-v2.1-cpu", "qcom,saw2";
-};
-
-&saw1 {
-	compatible = "qcom,msm8974-v2-saw2-v2.1-cpu", "qcom,saw2";
-};
-
-&saw2 {
-	compatible = "qcom,msm8974-v2-saw2-v2.1-cpu", "qcom,saw2";
-};
-
-&saw3 {
-	compatible = "qcom,msm8974-v2-saw2-v2.1-cpu", "qcom,saw2";
-};
+#include "qcom-msm8974-v2.dtsi"
 
 /*
  * The bandwidths of the bus levels the vendor kernel gives each GPU rate,
@@ -53,40 +37,4 @@
 		/* the OCMEM is off without any */
 		opp-peak-kBps = <0 3000000>;
 	};
-};
-
-/*
- * The MDP core clock goes up from 240 MHz only while the planes need more.
- * Rates and corners of the vendor clock driver for v2: NOMINAL up to 240 MHz,
- * HIGH (the RPM corner SUPER_TURBO) up to 320 MHz.
- */
-&mdp {
-	power-domains = <&rpmpd MSM8974_VDDCX>;
-	operating-points-v2 = <&mdp_opp_table>;
-
-	mdp_opp_table: opp-table {
-		compatible = "operating-points-v2";
-
-		opp-240000000 {
-			opp-hz = /bits/ 64 <240000000>;
-			required-opps = <&rpmpd_opp_nom>;
-		};
-
-		opp-266670000 {
-			opp-hz = /bits/ 64 <266670000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-
-		opp-320000000 {
-			opp-hz = /bits/ 64 <320000000>;
-			required-opps = <&rpmpd_opp_super_turbo>;
-		};
-	};
-};
-
-&l2 {
-	compatible = "qcom,krait-l2-cache", "cache";
-	clocks = <&kraitcc 4>;
-	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
-	operating-points-v2 = <&l2_opp_table>;
 };
