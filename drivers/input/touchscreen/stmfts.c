@@ -73,6 +73,26 @@
 #define STMFTS_LEGACY_INT_ENABLE		0x41
 #define STMFTS_LEGACY_INT_DISABLE		0x00
 
+/*
+ * The touch modes of the older firmware, as the Pantech driver set them:
+ * glove (high sensitivity) is a command, the pen a few of the tuning
+ * registers, written with sensing off.
+ */
+#define STMFTS_LEGACY_GLOVE_OFF			0x9e
+#define STMFTS_LEGACY_GLOVE_ON			0x9f
+#define STMFTS_LEGACY_TUNE_WRITE		0xb0
+#define STMFTS_LEGACY_TUNE_STYLUS		0xa0
+#define STMFTS_LEGACY_TUNE_FINGER_THRES		0x62
+#define STMFTS_LEGACY_TUNE_MOTION_TOL_X		0x86
+#define STMFTS_LEGACY_TUNE_MOTION_TOL_Y		0x97
+
+enum stmfts_touch_mode {
+	STMFTS_MODE_FINGER,
+	STMFTS_MODE_GLOVE,
+	STMFTS_MODE_PEN,
+	STMFTS_MODE_MAX,
+};
+
 #define STMFTS_EVENT_SIZE	8
 #define STMFTS_STACK_DEPTH	32
 #define STMFTS_DATA_MAX_SIZE	(STMFTS_EVENT_SIZE * STMFTS_STACK_DEPTH)
@@ -118,6 +138,7 @@ struct stmfts_data {
 	bool legacy;
 	bool led_status;
 	bool hover_enabled;
+	enum stmfts_touch_mode touch_mode;
 	bool running;
 	/* set up and powered, not on the way there */
 	bool powered;
@@ -375,11 +396,78 @@ static int stmfts_legacy_calibrate(struct stmfts_data *sdata)
 	return i2c_smbus_write_byte(sdata->client, STMFTS_CLEAR_EVENT_STACK);
 }
 
+static int stmfts_legacy_write_tune(struct stmfts_data *sdata, u8 reg, u8 val)
+{
+	u8 buf[] = { STMFTS_LEGACY_TUNE_WRITE, 0x00, reg, val };
+	int ret;
+
+	ret = i2c_master_send(sdata->client, buf, sizeof(buf));
+	if (ret < 0)
+		return ret;
+
+	return ret == sizeof(buf) ? 0 : -EIO;
+}
+
+/*
+ * The pen takes the stylus detection, a lower finger threshold, 200 against
+ * 340, and tighter motion tolerances. The Pantech driver wrote either set as
+ * it woke the controller, so the values for the fingers are its own too.
+ * The gloves take a threshold of 280 on top of the glove mode.
+ */
+static int stmfts_legacy_set_tuning(struct stmfts_data *sdata)
+{
+	static const u8 tuning[STMFTS_MODE_MAX][5][2] = {
+		[STMFTS_MODE_FINGER] = {
+			{ STMFTS_LEGACY_TUNE_STYLUS, 0x00 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES, 0x54 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES + 1, 0x01 },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_X, 0x0c },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_Y, 0x12 },
+		},
+		[STMFTS_MODE_GLOVE] = {
+			{ STMFTS_LEGACY_TUNE_STYLUS, 0x00 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES, 0x18 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES + 1, 0x01 },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_X, 0x0c },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_Y, 0x12 },
+		},
+		[STMFTS_MODE_PEN] = {
+			{ STMFTS_LEGACY_TUNE_STYLUS, 0x03 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES, 0xc8 },
+			{ STMFTS_LEGACY_TUNE_FINGER_THRES + 1, 0x00 },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_X, 0x08 },
+			{ STMFTS_LEGACY_TUNE_MOTION_TOL_Y, 0x08 },
+		},
+	};
+	const u8 (*tune)[2] = tuning[sdata->touch_mode];
+	int err, i;
+
+	for (i = 0; i < ARRAY_SIZE(tuning[0]); i++) {
+		err = stmfts_legacy_write_tune(sdata, tune[i][0], tune[i][1]);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
 /* Turn sensing on as the touchscreen is in use, with the mutex held */
 static int stmfts_sense_on(struct stmfts_data *sdata)
 {
 	struct device *dev = &sdata->client->dev;
 	int err;
+
+	/* the registers want the controller asleep */
+	if (sdata->legacy) {
+		err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_IN);
+		if (err)
+			return err;
+
+		msleep(10);
+
+		if (stmfts_legacy_set_tuning(sdata))
+			dev_warn(dev, "failed to tune for the touch mode\n");
+	}
 
 	err = i2c_smbus_write_byte(sdata->client, STMFTS_SLEEP_OUT);
 	if (err)
@@ -397,10 +485,16 @@ static int stmfts_sense_on(struct stmfts_data *sdata)
 	    i2c_smbus_write_byte(sdata->client, STMFTS_MS_KEY_SENSE_ON))
 		dev_warn(dev, "failed to enable touchkey\n");
 
-	if (sdata->legacy)
-		return stmfts_legacy_calibrate(sdata);
+	if (!sdata->legacy)
+		return 0;
 
-	return 0;
+	if (i2c_smbus_write_byte(sdata->client,
+				 sdata->touch_mode == STMFTS_MODE_GLOVE ?
+					STMFTS_LEGACY_GLOVE_ON :
+					STMFTS_LEGACY_GLOVE_OFF))
+		dev_warn(dev, "failed to set the glove mode\n");
+
+	return stmfts_legacy_calibrate(sdata);
 }
 
 /*
@@ -551,6 +645,22 @@ static int stmfts_input_open(struct input_dev *dev)
 	if (!sdata->powered) {
 		scoped_guard(mutex, &sdata->mutex)
 			sdata->running = true;
+		return 0;
+	}
+
+	/* with its touch mode, as it comes on */
+	if (sdata->legacy) {
+		scoped_guard(mutex, &sdata->mutex) {
+			err = stmfts_sense_on(sdata);
+			if (!err)
+				sdata->running = true;
+		}
+		if (err) {
+			pm_runtime_put_sync(&sdata->client->dev);
+			return err;
+		}
+
+		stmfts_watchdog_start(sdata);
 		return 0;
 	}
 
@@ -733,6 +843,50 @@ static ssize_t stmfts_sysfs_hover_enable_write(struct device *dev,
 	return len;
 }
 
+/* 0 fingers, 1 glove (high sensitivity), 2 pen, kept over power cycles */
+static ssize_t touch_mode_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct stmfts_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", sdata->touch_mode);
+}
+
+static ssize_t touch_mode_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t len)
+{
+	struct stmfts_data *sdata = dev_get_drvdata(dev);
+	unsigned int mode;
+	int err;
+
+	err = kstrtouint(buf, 0, &mode);
+	if (err)
+		return err;
+	if (mode >= STMFTS_MODE_MAX)
+		return -EINVAL;
+
+	guard(mutex)(&sdata->mutex);
+
+	if (mode == sdata->touch_mode)
+		return len;
+
+	sdata->touch_mode = mode;
+
+	/* else on the next wake */
+	if (!sdata->running || !sdata->powered)
+		return len;
+
+	err = stmfts_sense_on(sdata);
+	if (err)
+		return err;
+
+	dev_info(dev, "touch mode %u\n", mode);
+
+	return len;
+}
+static DEVICE_ATTR_RW(touch_mode);
+
 static DEVICE_ATTR(chip_id, 0444, stmfts_sysfs_chip_id, NULL);
 static DEVICE_ATTR(chip_version, 0444, stmfts_sysfs_chip_version, NULL);
 static DEVICE_ATTR(fw_ver, 0444, stmfts_sysfs_fw_ver, NULL);
@@ -750,9 +904,27 @@ static struct attribute *stmfts_sysfs_attrs[] = {
 	&dev_attr_config_version.attr,
 	&dev_attr_status.attr,
 	&dev_attr_hover_enable.attr,
+	&dev_attr_touch_mode.attr,
 	NULL
 };
-ATTRIBUTE_GROUPS(stmfts_sysfs);
+
+static umode_t stmfts_sysfs_is_visible(struct kobject *kobj,
+				       struct attribute *attr, int n)
+{
+	struct stmfts_data *sdata = dev_get_drvdata(kobj_to_dev(kobj));
+
+	/* the touch modes are those of the older firmware */
+	if (attr == &dev_attr_touch_mode.attr && !sdata->legacy)
+		return 0;
+
+	return attr->mode;
+}
+
+static const struct attribute_group stmfts_sysfs_group = {
+	.attrs = stmfts_sysfs_attrs,
+	.is_visible = stmfts_sysfs_is_visible,
+};
+__ATTRIBUTE_GROUPS(stmfts_sysfs);
 
 static int stmfts_read_system_info(struct stmfts_data *sdata)
 {
