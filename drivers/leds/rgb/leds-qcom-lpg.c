@@ -27,6 +27,7 @@
 #define LPG_SIZE_CLK_REG	0x41
 #define  PWM_CLK_SELECT_MASK	GENMASK(1, 0)
 #define  PWM_SIZE_SELECT_MASK	BIT(2)
+#define  PWM_SIZE_KPDBL_MASK	GENMASK(5, 4)
 #define  PWM_CLK_SELECT_HI_RES_MASK	GENMASK(2, 0)
 #define  PWM_SIZE_HI_RES_MASK	GENMASK(6, 4)
 #define LPG_PREDIV_CLK_REG	0x42
@@ -52,9 +53,16 @@
 #define TRI_LED_EN_CTL		0x46
 #define TRI_LED_ATC_CTL		0x47
 
+#define KPDBL_ROW_SRC_SEL	0x40
+#define KPDBL_EN_CTL		0x46
+#define  KPDBL_EN		BIT(7)
+#define KPDBL_ROW_SCAN		0xe5
+#define  KPDBL_ROW_SCAN_EN	BIT(7)
+
 #define LPG_LUT_REG(x)		(0x40 + (x) * 2)
 #define RAMP_CONTROL_REG	0xc8
 
+#define LPG_RESOLUTION_8BIT	BIT(8)
 #define LPG_RESOLUTION_9BIT	BIT(9)
 #define LPG_RESOLUTION_15BIT	BIT(15)
 #define PPG_MAX_LED_BRIGHTNESS	255
@@ -89,6 +97,7 @@ struct lpg_data;
  * @lpg:	reference to parent lpg
  * @base:	base address of the PWM channel
  * @triled_mask: mask in TRILED to enable this channel
+ * @kpdbl_mask:	row of the keypad backlight this channel drives
  * @lut_mask:	mask in LUT to start pattern generator for this channel
  * @subtype:	PMIC hardware block subtype
  * @sdam_offset:	channel offset in LPG SDAM
@@ -118,6 +127,7 @@ struct lpg_channel {
 
 	u32 base;
 	unsigned int triled_mask;
+	unsigned int kpdbl_mask;
 	unsigned int lut_mask;
 	unsigned int subtype;
 	u32 sdam_offset;
@@ -227,11 +237,14 @@ struct lpg {
  * @sdam_offset:	Channel offset in LPG SDAM
  * @base:		base address for PWM channel registers
  * @triled_mask:	bitmask for controlling this channel in TRILED
+ * @kpdbl_mask:	bitmask of the row of this channel in the keypad backlight,
+ *		whose channels the LUT does not reach
  */
 struct lpg_channel_data {
 	unsigned int sdam_offset;
 	unsigned int base;
 	u8 triled_mask;
+	u8 kpdbl_mask;
 };
 
 /**
@@ -241,6 +254,7 @@ struct lpg_channel_data {
  * @triled_base:	base address of TRILED
  * @triled_has_atc_ctl:	true if there is TRI_LED_ATC_CTL register
  * @triled_has_src_sel:	true if there is TRI_LED_SRC_SEL register
+ * @kpdbl_base:		base address of the keypad backlight
  * @num_channels:	number of channels in LPG
  * @channels:		list of channel initialization data
  */
@@ -250,6 +264,7 @@ struct lpg_data {
 	unsigned int triled_base;
 	bool triled_has_atc_ctl;
 	bool triled_has_src_sel;
+	unsigned int kpdbl_base;
 	int num_channels;
 	const struct lpg_channel_data *channels;
 };
@@ -422,6 +437,7 @@ static const unsigned int lpg_clk_rates[] = {0, 1024, 32768, 19200000};
 static const unsigned int lpg_clk_rates_hi_res[] = {0, 1024, 32768, 19200000, 76800000};
 static const unsigned int lpg_pre_divs[] = {1, 3, 5, 6};
 static const unsigned int lpg_pwm_resolution[] = {6, 9};
+static const unsigned int lpg_pwm_resolution_kpdbl[] = {7, 8};
 static const unsigned int lpg_pwm_resolution_hi_res[] = {8, 9, 10, 11, 12, 13, 14, 15};
 
 static int lpg_calc_freq(struct lpg_channel *chan, uint64_t period)
@@ -445,7 +461,8 @@ static int lpg_calc_freq(struct lpg_channel *chan, uint64_t period)
 	 * period = --------------------------
 	 *                   refclk
 	 *
-	 * Resolution = 2^{6 or 9} bits for PWM or
+	 * Resolution = 2^{6 or 9} bits for PWM,
+	 *              2^{7 or 8} bits for the keypad backlight or
 	 *              2^{8, 9, 10, 11, 12, 13, 14, 15} bits for high resolution PWM
 	 * pre_div = {1, 3, 5, 6} and
 	 * M = [0..7].
@@ -462,6 +479,12 @@ static int lpg_calc_freq(struct lpg_channel *chan, uint64_t period)
 		pwm_resolution_arr = lpg_pwm_resolution_hi_res;
 		pwm_resolution_count = ARRAY_SIZE(lpg_pwm_resolution_hi_res);
 		max_res = LPG_RESOLUTION_15BIT;
+	} else if (chan->kpdbl_mask) {
+		clk_rate_arr = lpg_clk_rates;
+		clk_len = ARRAY_SIZE(lpg_clk_rates);
+		pwm_resolution_arr = lpg_pwm_resolution_kpdbl;
+		pwm_resolution_count = ARRAY_SIZE(lpg_pwm_resolution_kpdbl);
+		max_res = LPG_RESOLUTION_8BIT;
 	} else {
 		clk_rate_arr = lpg_clk_rates;
 		clk_len = ARRAY_SIZE(lpg_clk_rates);
@@ -540,6 +563,9 @@ static void lpg_calc_duty(struct lpg_channel *chan, uint64_t duty)
 	if (chan->subtype == LPG_SUBTYPE_HI_RES_PWM) {
 		max = BIT(lpg_pwm_resolution_hi_res[chan->pwm_resolution_sel]) - 1;
 		clk_rate = lpg_clk_rates_hi_res[chan->clk_sel];
+	} else if (chan->kpdbl_mask) {
+		max = BIT(lpg_pwm_resolution_kpdbl[chan->pwm_resolution_sel]) - 1;
+		clk_rate = lpg_clk_rates[chan->clk_sel];
 	} else {
 		max = BIT(lpg_pwm_resolution[chan->pwm_resolution_sel]) - 1;
 		clk_rate = lpg_clk_rates[chan->clk_sel];
@@ -564,7 +590,11 @@ static void lpg_apply_freq(struct lpg_channel *chan)
 	/* Specify resolution, based on the subtype of the channel */
 	switch (chan->subtype) {
 	case LPG_SUBTYPE_LPG:
-		val |= GENMASK(5, 4);
+		/* In bits from 6 on, 9 but for the keypad backlight */
+		if (chan->kpdbl_mask)
+			val |= FIELD_PREP(PWM_SIZE_KPDBL_MASK, chan->pwm_resolution_sel + 1);
+		else
+			val |= GENMASK(5, 4);
 		break;
 	case LPG_SUBTYPE_PWM:
 		val |= FIELD_PREP(PWM_SIZE_SELECT_MASK, chan->pwm_resolution_sel);
@@ -701,6 +731,7 @@ static void lpg_apply_lut_control(struct lpg_channel *chan)
 }
 
 #define LPG_ENABLE_CONTROL_OUTPUT		BIT(7)
+#define LPG_ENABLE_CONTROL_OUTPUT_LO		BIT(6)
 #define LPG_ENABLE_CONTROL_BUFFER_TRISTATE	BIT(5)
 #define LPG_ENABLE_CONTROL_SRC_PWM		BIT(2)
 #define LPG_ENABLE_CONTROL_RAMP_GEN		BIT(1)
@@ -719,6 +750,10 @@ static void lpg_apply_control(struct lpg_channel *chan)
 		ctrl |= LPG_ENABLE_CONTROL_RAMP_GEN;
 	else
 		ctrl |= LPG_ENABLE_CONTROL_SRC_PWM;
+
+	/* The vendor driver sets these too for the keypad backlight */
+	if (chan->kpdbl_mask && chan->enabled)
+		ctrl |= LPG_ENABLE_CONTROL_OUTPUT_LO | LPG_ENABLE_CONTROL_RAMP_GEN;
 
 	regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG, ctrl);
 
@@ -805,6 +840,33 @@ static void lpg_apply(struct lpg_channel *chan)
 	lpg_enable_glitch(chan);
 }
 
+/* The keypad backlight is on for as long as one of its rows is */
+static void kpdbl_update(struct lpg *lpg)
+{
+	unsigned int base = lpg->data->kpdbl_base;
+	unsigned int rows = 0;
+	int i;
+
+	for (i = 0; i < lpg->num_channels; i++)
+		if (lpg->channels[i].enabled)
+			rows |= lpg->channels[i].kpdbl_mask;
+
+	regmap_update_bits(lpg->map, base + KPDBL_EN_CTL, KPDBL_EN, rows ? KPDBL_EN : 0);
+
+	/* The rows only take effect when written with the block enabled */
+	if (rows)
+		regmap_write(lpg->map, base + KPDBL_ROW_SCAN, KPDBL_ROW_SCAN_EN | rows);
+}
+
+/* Drive the row of the channel from VPH rather than from the boost */
+static int kpdbl_init_row(struct lpg_channel *chan)
+{
+	struct lpg *lpg = chan->lpg;
+
+	return regmap_clear_bits(lpg->map, lpg->data->kpdbl_base + KPDBL_ROW_SRC_SEL,
+				 chan->kpdbl_mask);
+}
+
 static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 			       struct mc_subled *subleds)
 {
@@ -812,6 +874,7 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 	struct lpg_channel *chan;
 	unsigned int triled_enabled = 0;
 	unsigned int triled_mask = 0;
+	unsigned int kpdbl_mask = 0;
 	unsigned int lut_mask = 0;
 	unsigned int duty;
 	struct lpg *lpg = led->lpg;
@@ -845,6 +908,7 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 		}
 
 		triled_mask |= chan->triled_mask;
+		kpdbl_mask |= chan->kpdbl_mask;
 
 		lpg_apply(chan);
 	}
@@ -852,6 +916,9 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 	/* Toggle triled lines */
 	if (triled_mask)
 		triled_set(lpg, triled_mask, triled_enabled);
+
+	if (kpdbl_mask)
+		kpdbl_update(lpg);
 
 	/* Trigger start of ramp generator(s) */
 	if (lut_mask) {
@@ -977,7 +1044,9 @@ static int lpg_brightness_single_set(struct led_classdev *cdev,
 	struct lpg_led *led = container_of(cdev, struct lpg_led, cdev);
 	struct mc_subled info;
 
-	lpg_rainbow_stop(led->lpg);
+	/* The keypad backlight leaves the indicator alone */
+	if (!led->channels[0]->kpdbl_mask)
+		lpg_rainbow_stop(led->lpg);
 
 	mutex_lock(&led->lpg->lock);
 
@@ -1403,6 +1472,9 @@ static int lpg_pwm_get_state(struct pwm_chip *chip, struct pwm_device *pwm,
 
 		refclk = lpg_clk_rates_hi_res[clk_idx];
 		resolution = lpg_pwm_resolution_hi_res[FIELD_GET(PWM_SIZE_HI_RES_MASK, val)];
+	} else if (chan->kpdbl_mask) {
+		refclk = lpg_clk_rates[FIELD_GET(PWM_CLK_SELECT_MASK, val)];
+		resolution = FIELD_GET(PWM_SIZE_KPDBL_MASK, val) + 6;
 	} else {
 		refclk = lpg_clk_rates[FIELD_GET(PWM_CLK_SELECT_MASK, val)];
 		resolution = lpg_pwm_resolution[FIELD_GET(PWM_SIZE_SELECT_MASK, val)];
@@ -1572,8 +1644,14 @@ static int lpg_add_led(struct lpg *lpg, struct fwnode_handle *fw)
 		cdev->brightness_set_blocking = lpg_brightness_single_set;
 		cdev->blink_set = lpg_blink_single_set;
 
+		if (led->channels[0]->kpdbl_mask) {
+			ret = kpdbl_init_row(led->channels[0]);
+			if (ret)
+				return ret;
+		}
+
 		/* Register pattern accessors if we have a LUT block or when using PPG */
-		if (lpg->lut_base || lpg->lpg_chan_sdam) {
+		if ((lpg->lut_base || lpg->lpg_chan_sdam) && !led->channels[0]->kpdbl_mask) {
 			cdev->pattern_set = lpg_pattern_single_set;
 			cdev->pattern_clear = lpg_pattern_single_clear;
 		}
@@ -1619,6 +1697,7 @@ static int lpg_init_channels(struct lpg *lpg)
 		chan->lpg = lpg;
 		chan->base = data->channels[i].base;
 		chan->triled_mask = data->channels[i].triled_mask;
+		chan->kpdbl_mask = data->channels[i].kpdbl_mask;
 		chan->lut_mask = BIT(i);
 		chan->sdam_offset = data->channels[i].sdam_offset;
 
@@ -1825,7 +1904,9 @@ static const struct lpg_data pm8941_lpg_data = {
 	.triled_has_atc_ctl = true,
 	.triled_has_src_sel = true,
 
-	.num_channels = 8,
+	.kpdbl_base = 0xe200,
+
+	.num_channels = 12,
 	.channels = (const struct lpg_channel_data[]) {
 		{ .base = 0xb100 },
 		{ .base = 0xb200 },
@@ -1835,6 +1916,10 @@ static const struct lpg_data pm8941_lpg_data = {
 		{ .base = 0xb600, .triled_mask = BIT(6) },
 		{ .base = 0xb700, .triled_mask = BIT(7) },
 		{ .base = 0xb800 },
+		{ .base = 0xe400, .kpdbl_mask = BIT(0) },
+		{ .base = 0xe500, .kpdbl_mask = BIT(1) },
+		{ .base = 0xe600, .kpdbl_mask = BIT(2) },
+		{ .base = 0xe700, .kpdbl_mask = BIT(3) },
 	},
 };
 
