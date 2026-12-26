@@ -274,6 +274,16 @@ config T3A00
 	  To compile this driver as a module, choose M here: the module will
 	  be called t3a00.
 
+config MTV319
+	tristate "RAONTECH MTV319 T-DMB receiver"
+	depends on SPI
+	help
+	  The T-DMB receiver RAONTECH MTV319 on SPI, as /dev/tdmb with the
+	  interface of the FC8080, as found in the Pantech VEGA Secret Up.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called mtv319.
+
 config FPC1080
 	tristate "Fingerprint Cards FPC1080 swipe sensor"
 	depends on SPI && GPIOLIB
