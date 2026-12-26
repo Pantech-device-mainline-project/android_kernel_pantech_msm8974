@@ -6,6 +6,7 @@
  */
 #include <linux/bits.h>
 #include <linux/bitfield.h>
+#include <linux/delay.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
@@ -751,9 +752,11 @@ static void lpg_apply_control(struct lpg_channel *chan)
 	else
 		ctrl |= LPG_ENABLE_CONTROL_SRC_PWM;
 
-	/* The vendor driver sets these too for the keypad backlight */
+	/* As the vendor driver has it for the keypad backlight */
 	if (chan->kpdbl_mask && chan->enabled)
 		ctrl |= LPG_ENABLE_CONTROL_OUTPUT_LO | LPG_ENABLE_CONTROL_RAMP_GEN;
+	else if (chan->kpdbl_mask)
+		ctrl = LPG_ENABLE_CONTROL_SRC_PWM;
 
 	regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG, ctrl);
 
@@ -843,28 +846,77 @@ static void lpg_apply(struct lpg_channel *chan)
 /* The keypad backlight is on for as long as one of its rows is */
 static void kpdbl_update(struct lpg *lpg)
 {
-	unsigned int base = lpg->data->kpdbl_base;
-	unsigned int rows = 0;
+	bool enabled = false;
 	int i;
 
 	for (i = 0; i < lpg->num_channels; i++)
-		if (lpg->channels[i].enabled)
-			rows |= lpg->channels[i].kpdbl_mask;
+		if (lpg->channels[i].kpdbl_mask && lpg->channels[i].enabled)
+			enabled = true;
 
-	regmap_update_bits(lpg->map, base + KPDBL_EN_CTL, KPDBL_EN, rows ? KPDBL_EN : 0);
-
-	/* The rows only take effect when written with the block enabled */
-	if (rows)
-		regmap_write(lpg->map, base + KPDBL_ROW_SCAN, KPDBL_ROW_SCAN_EN | rows);
+	regmap_update_bits(lpg->map, lpg->data->kpdbl_base + KPDBL_EN_CTL, KPDBL_EN,
+			   enabled ? KPDBL_EN : 0);
 }
 
-/* Drive the row of the channel from VPH rather than from the boost */
-static int kpdbl_init_row(struct lpg_channel *chan)
+/*
+ * Turn on the rows in use, driven from VPH rather than from the boost. The
+ * block only takes them one after the other while the PWMs are off, but then
+ * keeps them for as long as the PMIC has power: do not write them again.
+ */
+static int lpg_init_kpdbl(struct lpg *lpg)
 {
-	struct lpg *lpg = chan->lpg;
+	unsigned int base = lpg->data->kpdbl_base;
+	unsigned int rows = 0, val = KPDBL_ROW_SCAN_EN;
+	struct lpg_channel *chan;
+	u32 reg;
+	int ret;
+	int i;
 
-	return regmap_clear_bits(lpg->map, lpg->data->kpdbl_base + KPDBL_ROW_SRC_SEL,
-				 chan->kpdbl_mask);
+	if (!base)
+		return 0;
+
+	device_for_each_child_node_scoped(lpg->dev, child) {
+		if (fwnode_property_read_u32(child, "reg", &reg) ||
+		    !reg || reg > lpg->num_channels)
+			continue;
+
+		chan = &lpg->channels[reg - 1];
+		if (!chan->kpdbl_mask)
+			continue;
+
+		ret = regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG,
+				   LPG_ENABLE_CONTROL_SRC_PWM);
+		if (ret)
+			return ret;
+
+		rows |= chan->kpdbl_mask;
+	}
+
+	if (!rows)
+		return 0;
+
+	ret = regmap_clear_bits(lpg->map, base + KPDBL_ROW_SRC_SEL, rows);
+	if (ret)
+		return ret;
+
+	msleep(20);
+
+	for (i = 0; i < fls(rows); i++) {
+		if (!(rows & BIT(i)))
+			continue;
+
+		val |= BIT(i);
+		ret = regmap_write(lpg->map, base + KPDBL_ROW_SCAN, val);
+		if (ret)
+			return ret;
+
+		ret = regmap_set_bits(lpg->map, base + KPDBL_EN_CTL, KPDBL_EN);
+		if (ret)
+			return ret;
+
+		msleep(20);
+	}
+
+	return 0;
 }
 
 static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
@@ -909,6 +961,10 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 
 		triled_mask |= chan->triled_mask;
 		kpdbl_mask |= chan->kpdbl_mask;
+
+		/* The block comes before its PWMs */
+		if (chan->kpdbl_mask && chan->enabled)
+			kpdbl_update(lpg);
 
 		lpg_apply(chan);
 	}
@@ -1644,12 +1700,6 @@ static int lpg_add_led(struct lpg *lpg, struct fwnode_handle *fw)
 		cdev->brightness_set_blocking = lpg_brightness_single_set;
 		cdev->blink_set = lpg_blink_single_set;
 
-		if (led->channels[0]->kpdbl_mask) {
-			ret = kpdbl_init_row(led->channels[0]);
-			if (ret)
-				return ret;
-		}
-
 		/* Register pattern accessors if we have a LUT block or when using PPG */
 		if ((lpg->lut_base || lpg->lpg_chan_sdam) && !led->channels[0]->kpdbl_mask) {
 			cdev->pattern_set = lpg_pattern_single_set;
@@ -1853,6 +1903,10 @@ static int lpg_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = lpg_init_lut(lpg);
+	if (ret < 0)
+		return ret;
+
+	ret = lpg_init_kpdbl(lpg);
 	if (ret < 0)
 		return ret;
 
