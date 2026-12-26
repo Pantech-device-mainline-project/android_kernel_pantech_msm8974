@@ -3,6 +3,8 @@
 
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
+#include <sound/jack.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <sound/pcm.h>
@@ -15,6 +17,13 @@
 struct apq8096_card_data {
 	/* MSM8x74 internal BT voice link: 8 kHz (CVSD) or 16 kHz (mSBC) */
 	unsigned int bt_sco_rate;
+	/* Case with a piezo speaker: whether it is on, and may play */
+	struct snd_soc_card *card;
+	struct snd_soc_jack case_jack;
+	struct snd_soc_jack_gpio case_gpio;
+	struct notifier_block case_nb;
+	bool case_present;
+	bool case_enabled;
 };
 
 static const char *const bt_sco_rate_text[] = {
@@ -162,6 +171,142 @@ static void apq8096_add_be_ops(struct snd_soc_card *card)
 	}
 }
 
+/*
+ * With the pin off, DAPM keeps the line outputs and the amplifier of the
+ * piezo speaker off too. Called with the mutex of the jack held.
+ */
+static void apq8096_update_case(struct apq8096_card_data *data)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(data->card);
+
+	if (data->case_present && data->case_enabled)
+		snd_soc_dapm_enable_pin(dapm, "Piezo Speaker");
+	else
+		snd_soc_dapm_disable_pin(dapm, "Piezo Speaker");
+
+	snd_soc_dapm_sync(dapm);
+}
+
+static int apq8096_case_notify(struct notifier_block *nb, unsigned long status,
+			       void *jack)
+{
+	struct apq8096_card_data *data =
+		container_of(nb, struct apq8096_card_data, case_nb);
+	char *envp[] = { status ? "SOUND_CASE=1" : "SOUND_CASE=0", NULL };
+
+	/* The jack also reports on resume */
+	if (data->case_present == !!status)
+		return NOTIFY_OK;
+
+	data->case_present = status;
+	apq8096_update_case(data);
+	kobject_uevent_env(&data->card->dev->kobj, KOBJ_CHANGE, envp);
+
+	return NOTIFY_OK;
+}
+
+static int apq8096_late_probe(struct snd_soc_card *card)
+{
+	struct apq8096_card_data *data = snd_soc_card_get_drvdata(card);
+	int ret;
+
+	if (!device_property_present(card->dev, "pantech,sound-case-gpios"))
+		return 0;
+
+	/* Not a line out, which would take the sound off the loudspeaker */
+	ret = snd_soc_card_jack_new(card, "Sound Case Jack",
+				    SND_JACK_MECHANICAL, &data->case_jack);
+	if (ret)
+		return ret;
+
+	data->case_present = false;
+	apq8096_update_case(data);
+
+	data->case_nb.notifier_call = apq8096_case_notify;
+	snd_soc_jack_notifier_register(&data->case_jack, &data->case_nb);
+
+	/* The GPIO outlives the card, bound again after a restart of the ADSP */
+	if (data->case_gpio.jack) {
+		schedule_delayed_work(&data->case_gpio.work, 0);
+		return 0;
+	}
+
+	data->case_gpio.gpiod_dev = card->dev;
+	data->case_gpio.name = "pantech,sound-case";
+	data->case_gpio.report = SND_JACK_MECHANICAL;
+	data->case_gpio.debounce_time = 100;
+
+	return snd_soc_jack_add_gpios(&data->case_jack, 1, &data->case_gpio);
+}
+
+static ssize_t sound_case_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct snd_soc_card *card = dev_get_drvdata(dev);
+	struct apq8096_card_data *data = snd_soc_card_get_drvdata(card);
+
+	return sysfs_emit(buf, "%d\n", data->case_present);
+}
+static DEVICE_ATTR_RO(sound_case);
+
+static ssize_t sound_case_enable_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct snd_soc_card *card = dev_get_drvdata(dev);
+	struct apq8096_card_data *data = snd_soc_card_get_drvdata(card);
+
+	return sysfs_emit(buf, "%d\n", data->case_enabled);
+}
+
+static ssize_t sound_case_enable_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct snd_soc_card *card = dev_get_drvdata(dev);
+	struct apq8096_card_data *data = snd_soc_card_get_drvdata(card);
+	bool enabled;
+	int ret;
+
+	ret = kstrtobool(buf, &enabled);
+	if (ret)
+		return ret;
+
+	/* Without the card, its next bind takes the setting */
+	if (!snd_soc_card_is_instantiated(card)) {
+		data->case_enabled = enabled;
+		return count;
+	}
+
+	mutex_lock(&data->case_jack.mutex);
+	data->case_enabled = enabled;
+	apq8096_update_case(data);
+	mutex_unlock(&data->case_jack.mutex);
+
+	return count;
+}
+static DEVICE_ATTR_RW(sound_case_enable);
+
+static struct attribute *apq8096_attrs[] = {
+	&dev_attr_sound_case.attr,
+	&dev_attr_sound_case_enable.attr,
+	NULL
+};
+
+static umode_t apq8096_attr_is_visible(struct kobject *kobj,
+				       struct attribute *attr, int n)
+{
+	if (!device_property_present(kobj_to_dev(kobj), "pantech,sound-case-gpios"))
+		return 0;
+
+	return attr->mode;
+}
+
+static const struct attribute_group apq8096_group = {
+	.attrs = apq8096_attrs,
+	.is_visible = apq8096_attr_is_visible,
+};
+__ATTRIBUTE_GROUPS(apq8096);
+
 static int apq8096_platform_probe(struct platform_device *pdev)
 {
 	struct apq8096_card_data *data;
@@ -177,6 +322,8 @@ static int apq8096_platform_probe(struct platform_device *pdev)
 	if (!data)
 		return -ENOMEM;
 	data->bt_sco_rate = 8000;
+	data->case_enabled = true;
+	data->card = card;
 	snd_soc_card_set_drvdata(card, data);
 	card->controls = apq8096_controls;
 	card->num_controls = ARRAY_SIZE(apq8096_controls);
@@ -184,6 +331,7 @@ static int apq8096_platform_probe(struct platform_device *pdev)
 	card->driver_name = "apq8096";
 	card->dev = dev;
 	card->owner = THIS_MODULE;
+	card->late_probe = apq8096_late_probe;
 	dev_set_drvdata(dev, card);
 	ret = qcom_snd_parse_of(card);
 	if (ret)
@@ -205,6 +353,7 @@ static struct platform_driver msm_snd_apq8096_driver = {
 	.driver = {
 		.name = "msm-snd-apq8096",
 		.of_match_table = msm_snd_apq8096_dt_match,
+		.dev_groups = apq8096_groups,
 	},
 };
 module_platform_driver(msm_snd_apq8096_driver);
