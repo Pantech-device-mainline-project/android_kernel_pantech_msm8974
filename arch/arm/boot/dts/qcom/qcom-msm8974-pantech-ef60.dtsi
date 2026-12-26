@@ -123,6 +123,7 @@
 #include "qcom-msm8974-pantech-audio.dtsi"
 #include "qcom-msm8974-pantech-nfc.dtsi"
 #include "qcom-msm8974-pantech-ef59-ef60-camera.dtsi"
+#include "qcom-msm8974-pantech-ef60-dmb.dtsi"
 
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF60 */
 &fuel_gauge {
