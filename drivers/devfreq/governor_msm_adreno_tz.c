@@ -31,7 +31,7 @@
 #define POLL_MS			10
 
 /* The size of the level table of kgsl, KGSL_MAX_PWRLEVELS */
-#define MAX_LEVELS		10
+#define MAX_LEVELS		9
 
 #define TAG "msm_adreno_tz: "
 
@@ -127,7 +127,7 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 
 static int tz_start(struct devfreq *devfreq)
 {
-	u32 levels[MAX_LEVELS + 1];
+	u32 levels[MAX_LEVELS + 1] = {};
 	struct tz_data *priv;
 	unsigned int i;
 	int ret;
@@ -151,7 +151,8 @@ static int tz_start(struct devfreq *devfreq)
 	for (i = 0; i < priv->num; i++)
 		levels[1 + i] = devfreq->freq_table[devfreq->max_state - 1 - i];
 
-	ret = qcom_scm_dcvs_init(levels, 1 + priv->num);
+	/* As kgsl, all of the array: some TZ refuse a shorter one */
+	ret = qcom_scm_dcvs_init(levels, ARRAY_SIZE(levels));
 	if (ret) {
 		pr_err(TAG "tz_init failed: %d\n", ret);
 		kfree(priv);
