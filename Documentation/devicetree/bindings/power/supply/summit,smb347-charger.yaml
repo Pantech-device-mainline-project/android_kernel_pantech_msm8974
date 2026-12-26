@@ -72,6 +72,12 @@ properties:
   summit,usb-current-limit-microamp:
     description: Maximum input current from USB input (in uA)
 
+  summit,aicl-threshold-microvolt:
+    description:
+      Input voltage at which the Automatic Input Current Limit stops raising
+      the current (in uV)
+    enum: [4250000, 4500000]
+
   summit,charge-current-compensation-microamp:
     description: Charge current compensation (in uA)
 
