@@ -9,16 +9,17 @@
 
 #include <asm/mach/arch.h>
 
-static const char * const ef59_ef60_dt_match[] __initconst = {
+static const char * const msm8974_dt_match[] __initconst = {
+	"pantech,ef56",
 	"pantech,ef59",
 	"pantech,ef60",
 	NULL
 };
 
-DT_MACHINE_START(EF59_EF60_DT, "Qualcomm MSM8974")
+DT_MACHINE_START(PANTECH_MSM8974_DT, "Qualcomm MSM8974")
 	.l2c_aux_val	= 0x0,
 	.l2c_aux_mask	= ~0x0,
-	.dt_compat	= ef59_ef60_dt_match,
+	.dt_compat	= msm8974_dt_match,
 MACHINE_END
 
 static const char * const ef63_dt_match[] __initconst = {

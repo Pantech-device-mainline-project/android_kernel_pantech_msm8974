@@ -70,6 +70,11 @@ config PANTECH_CAMERA_IMX214
 config PANTECH_CAMERA_S5K6B2YX
 	def_bool PANTECH_CAMERA
 
+config PANTECH_CAMERA_EF56_SS
+	bool "Pantech VEGA LTE-A (ef56)"
+	depends on PANTECH_CAMERA
+	select PANTECH_CAMERA_IMX135
+
 config PANTECH_CAMERA_EF59_SS
 	bool "Pantech VEGA Secret Note (ef59)"
 	depends on PANTECH_CAMERA

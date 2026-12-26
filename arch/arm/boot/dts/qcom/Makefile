@@ -45,6 +45,7 @@ dtb-$(CONFIG_ARCH_QCOM) += \
 	qcom-msm8960-samsung-expressatt.dtb \
 	qcom-msm8960-sony-huashan.dtb \
 	qcom-msm8974-lge-nexus5-hammerhead.dtb \
+	qcom-msm8974-pantech-ef56s.dtb \
 	qcom-msm8974-pantech-ef59k.dtb \
 	qcom-msm8974-pantech-ef59l.dtb \
 	qcom-msm8974-pantech-ef59s.dtb \
