@@ -18,6 +18,7 @@ obj-$(CONFIG_PHANTOM)		+= phantom.o
 obj-$(CONFIG_RPMB)		+= rpmb-core.o
 obj-$(CONFIG_FC8080)		+= fc8080/
 obj-$(CONFIG_T3A00)		+= t3a00.o
+obj-$(CONFIG_MTV319)		+= mtv319.o
 obj-$(CONFIG_FPC1080)		+= fpc1080.o
 obj-$(CONFIG_NXP_PN547)		+= nxp-pn547.o
 obj-$(CONFIG_QCOM_SSC_TIME)	+= qcom-ssc-time.o
