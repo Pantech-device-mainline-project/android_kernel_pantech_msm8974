@@ -68,8 +68,9 @@
 			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 			/* the USB controller tells the kind of port */
 			summit,disable-apsd;
-			/* the vendor limit for a charger */
-			summit,usb-current-limit-microamp = <1800000>;
+			/* 10 W from a charger, the vendor kernel stops at 9 W */
+			summit,usb-current-limit-microamp = <2000000>;
+			summit,aicl-threshold-microvolt = <4250000>;
 
 			/* 5 V to the USB port, for the devices on it */
 			usb_otg_vbus: usb-vbus {
