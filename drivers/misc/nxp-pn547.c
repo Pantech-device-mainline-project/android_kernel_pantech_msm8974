@@ -5,6 +5,9 @@
  * moves bytes over I2C and drives the enable (VEN) and firmware download
  * (DWL_REQ) lines.
  *
+ * The older PN544 has the same lines and appears as /dev/pn544, for
+ * external/libnfc-nxp. That one speaks HCI over the LLC of ETSI TS 102 613.
+ *
  * Interface of the driver of the Pantech vendor kernels (drivers/misc/pn547.c,
  * Copyright (C) 2010 Trusted Logic S.A.), rewritten for gpiod, devm and
  * wakeup sources, with poll() because the HAL waits in select().
@@ -37,7 +40,13 @@
 /* Stock wake lock timeout after an IRQ: 100 jiffies at HZ=100. */
 #define PN547_WAKE_MS		1000
 
+struct pn547_info {
+	const char *name;
+	bool nci;
+};
+
 struct pn547 {
+	const struct pn547_info *info;
 	struct i2c_client *client;
 	struct miscdevice misc;
 	struct gpio_desc *ven;
@@ -111,7 +120,7 @@ static void pn547_track_tx(struct pn547 *pn, const u8 *b, size_t n)
 	bool poll = false;
 	unsigned int i, cnt;
 
-	if (n < 3 || (b[0] & 0xe0) != 0x20)	/* MT = command */
+	if (!pn->info->nci || n < 3 || (b[0] & 0xe0) != 0x20)	/* MT = command */
 		return;
 
 	mutex_lock(&pn->poll_lock);
@@ -138,6 +147,9 @@ static void pn547_track_tx(struct pn547 *pn, const u8 *b, size_t n)
 static void pn547_track_rx(struct pn547 *pn, const u8 *b, int n)
 {
 	u8 h0, h1, status;
+
+	if (!pn->info->nci)
+		return;
 
 	mutex_lock(&pn->poll_lock);
 	if (pn->rx_hdr_valid) {
@@ -408,6 +420,9 @@ static int pn547_probe(struct i2c_client *client)
 	if (!pn)
 		return -ENOMEM;
 	pn->client = client;
+	pn->info = i2c_get_match_data(client);
+	if (!pn->info)
+		return -ENODEV;
 
 	pn->ven = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
 	if (IS_ERR(pn->ven))
@@ -456,14 +471,15 @@ static int pn547_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, pn);
 
 	pn->misc.minor = MISC_DYNAMIC_MINOR;
-	pn->misc.name = "pn547";
+	pn->misc.name = pn->info->name;
 	pn->misc.fops = &pn547_fops;
 	pn->misc.parent = dev;
 	ret = misc_register(&pn->misc);
 	if (ret)
 		return dev_err_probe(dev, ret, "misc register\n");
 
-	dev_info(dev, "PN547 at 0x%02x, irq %d\n", client->addr, client->irq);
+	dev_info(dev, "%s at 0x%02x, irq %d\n", pn->info->name, client->addr,
+		 client->irq);
 	return 0;
 }
 
@@ -497,14 +513,19 @@ static int pn547_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(pn547_pm_ops, pn547_suspend, pn547_resume);
 
+static const struct pn547_info pn547_info = { .name = "pn547", .nci = true };
+static const struct pn547_info pn544_info = { .name = "pn544" };
+
 static const struct of_device_id pn547_of_match[] = {
-	{ .compatible = "nxp,pn547" },
+	{ .compatible = "nxp,pn544", .data = &pn544_info },
+	{ .compatible = "nxp,pn547", .data = &pn547_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pn547_of_match);
 
 static const struct i2c_device_id pn547_id[] = {
-	{ "pn547" },
+	{ "pn544", (kernel_ulong_t)&pn544_info },
+	{ "pn547", (kernel_ulong_t)&pn547_info },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, pn547_id);
@@ -521,5 +542,5 @@ static struct i2c_driver pn547_driver = {
 };
 module_i2c_driver(pn547_driver);
 
-MODULE_DESCRIPTION("NXP PN547 NFC controller character device");
+MODULE_DESCRIPTION("NXP PN544 and PN547 NFC controller character device");
 MODULE_LICENSE("GPL");
