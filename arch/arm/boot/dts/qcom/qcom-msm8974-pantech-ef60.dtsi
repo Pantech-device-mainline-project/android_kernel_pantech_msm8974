@@ -14,6 +14,15 @@
 	/* The aboot picks the DTB by these and by the board id of the variant */
 	qcom,msm-id = <126 0x20002>, <185 0x20002>, <186 0x20002>;
 
+	/* The amplifier of the piezo speaker in the Smart Cover 2 case */
+	piezo_amp: audio-amplifier {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&tlmm 68 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Piezo Amp";
+		pinctrl-0 = <&piezo_amp_default>;
+		pinctrl-names = "default";
+	};
+
 	/* The vendor gpio_switch node of the Hall sensor of the cover */
 	switches {
 		compatible = "gpio-keys";
@@ -90,6 +99,21 @@
 		};
 	};
 
+	piezo_amp_default: piezo-amp-default-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	sound_case_default: sound-case-default-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	switches_default: switches-default-state {
 		pins = "gpio9";
 		function = "gpio";
@@ -146,4 +170,22 @@
 
 &sound {
 	model = "ef60-taiko";
+
+	/* The vendor sub_smart_cover2_detection: low with the case on */
+	pantech,sound-case-gpios = <&tlmm 65 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&sound_case_default>;
+	pinctrl-names = "default";
+
+	aux-devs = <&piezo_amp>;
+	widgets = "Speaker", "Piezo Speaker";
+	audio-routing = "RX_BIAS", "MCLK",
+			"LDO_H", "MCLK",
+			"AMIC1", "MIC BIAS1 Internal1",
+			"AMIC2", "MIC BIAS2 External",
+			"AMIC3", "MIC BIAS3 External",
+			"AMIC4", "MIC BIAS4 External",
+			"Piezo Amp INL", "LINEOUT2",
+			"Piezo Amp INR", "LINEOUT4",
+			"Piezo Speaker", "Piezo Amp OUTL",
+			"Piezo Speaker", "Piezo Amp OUTR";
 };
