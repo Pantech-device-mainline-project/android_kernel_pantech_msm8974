@@ -47,6 +47,8 @@
 #define CFG_CURRENT_LIMIT_DC_MASK		0xf0
 #define CFG_CURRENT_LIMIT_DC_SHIFT		4
 #define CFG_CURRENT_LIMIT_USB_MASK		0x0f
+#define CFG_VARIOUS_FUNCTION			0x02
+#define CFG_VARIOUS_FUNCTION_AICL_4500mV	BIT(3)
 #define CFG_FLOAT_VOLTAGE			0x03
 #define CFG_FLOAT_VOLTAGE_FLOAT_MASK		0x3f
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_MASK	0xc0
@@ -1018,6 +1020,20 @@ static int smb347_hw_init(struct smb347_charger *smb)
 			goto fail;
 	}
 
+	/*
+	 * The charger draws less when the input falls to this voltage, be it
+	 * for a weak supply or for the resistance of the cable.
+	 */
+	if (!device_property_read_u32(smb->dev, "summit,aicl-threshold-microvolt",
+				      &val)) {
+		ret = regmap_update_bits(smb->regmap, CFG_VARIOUS_FUNCTION,
+					 CFG_VARIOUS_FUNCTION_AICL_4500mV,
+					 val < 4500000 ? 0 :
+					 CFG_VARIOUS_FUNCTION_AICL_4500mV);
+		if (ret < 0)
+			goto fail;
+	}
+
 	/* Disable Automatic Power Source Detection (APSD) interrupt. */
 	ret = regmap_update_bits(smb->regmap, CFG_PIN, CFG_PIN_EN_APSD_IRQ, 0);
 	if (ret < 0)
@@ -1455,6 +1471,7 @@ static bool smb347_readable_reg(struct device *dev, unsigned int reg)
 	switch (reg) {
 	case CFG_CHARGE_CURRENT:
 	case CFG_CURRENT_LIMIT:
+	case CFG_VARIOUS_FUNCTION:
 	case CFG_FLOAT_VOLTAGE:
 	case CFG_CHG_CTRL:
 	case CFG_STAT:
