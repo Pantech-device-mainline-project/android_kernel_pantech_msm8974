@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The T-DMB receiver of the Pantech VEGA LTE-A (EF56): an INC T3900
+ * on BLSP1 QUP1 SPI, as in msm8974-dmb-spi-v2.dtsi and tdmb_modeldef.h of
+ * the vendor kernel.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&blsp1_spi1 {
+	status = "okay";
+
+	tdmb@0 {
+		compatible = "inc,t3900";
+		reg = <0>;
+		spi-max-frequency = <5400000>;
+		interrupts-extended = <&tlmm 92 IRQ_TYPE_EDGE_FALLING>;
+		clocks = <&rpmcc RPM_SMD_CXO_A1>;
+		clock-names = "xo";
+		power-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 91 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&t3900_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	t3900_default: t3900-default-state {
+		power-pins {
+			pins = "gpio58";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		irq-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
