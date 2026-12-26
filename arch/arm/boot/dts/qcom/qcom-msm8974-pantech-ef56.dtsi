@@ -267,6 +267,8 @@
 
 #include "qcom-msm8974-pantech-battery.dtsi"
 #include "qcom-msm8974-pantech-r63311-panel.dtsi"
+#include "qcom-msm8974-pantech-audio.dtsi"
+#include "qcom-msm8974-pantech-imx135-camera.dtsi"
 
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF56 */
 &fuel_gauge {
@@ -282,6 +284,10 @@
 &panel {
 	compatible = "pantech,ef60-r63311";
 	vci-supply = <&vreg_panel_vcin>;
+};
+
+&sound {
+	model = "ef56-taiko";
 };
 
 &vreg_panel_vci {

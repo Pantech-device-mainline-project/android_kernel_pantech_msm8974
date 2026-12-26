@@ -140,7 +140,7 @@
 #include "qcom-msm8974-pantech-ef59-ef60-leds.dtsi"
 #include "qcom-msm8974-pantech-audio.dtsi"
 #include "qcom-msm8974-pantech-nfc.dtsi"
-#include "qcom-msm8974-pantech-ef59-ef60-camera.dtsi"
+#include "qcom-msm8974-pantech-imx135-camera.dtsi"
 #include "qcom-msm8974-pantech-ef59-dmb.dtsi"
 
 &charger {
