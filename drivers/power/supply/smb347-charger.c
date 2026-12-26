@@ -8,6 +8,7 @@
  *          Mika Westerberg <mika.westerberg@linux.intel.com>
  */
 
+#include <linux/alarmtimer.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
@@ -15,6 +16,9 @@
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
+#include <linux/mutex.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -136,6 +140,17 @@
 
 #define SMB347_MAX_REGISTER			0x3f
 
+/* How often to look at the temperature of the battery while it charges */
+#define SMB347_TEMP_PERIOD_SEC			30
+/* A limit of the temperature holds until 3 °C on its safe side */
+#define SMB347_TEMP_HYSTERESIS			3000
+
+enum smb347_temp_state {
+	SMB347_TEMP_NORMAL,
+	SMB347_TEMP_REDUCED,
+	SMB347_TEMP_STOP,
+};
+
 /**
  * struct smb347_charger - smb347 charger instance
  * @dev: pointer to device
@@ -149,6 +164,12 @@
  * @irq_unsupported: is interrupt unsupported by SMB hardware
  * @hw_ready: the device is set up, a supply may change the USB mode
  * @usb_vbus_enabled: is USB VBUS powered by SMB charger
+ * @lock: protects the write access to the configuration registers
+ * @batt_temp: temperature of the battery (in milli degree C), for boards
+ *	       without its thermistor on the charger
+ * @temp_state: what the temperature of the battery lets the charger do
+ * @temp_alarm: timer of @temp_work, runs in suspend too
+ * @temp_work: follows the temperature of the battery
  * @max_charge_current: maximum current (in uA) the battery can be charged
  * @max_charge_voltage: maximum voltage (in uV) the battery can be charged
  * @pre_charge_current: current (in uA) to use in pre-charging phase
@@ -210,6 +231,12 @@ struct smb347_charger {
 	bool			irq_unsupported;
 	bool			hw_ready;
 	bool			usb_vbus_enabled;
+
+	struct mutex		lock;
+	struct iio_channel	*batt_temp;
+	enum smb347_temp_state	temp_state;
+	struct alarm		temp_alarm;
+	struct work_struct	temp_work;
 
 	unsigned int		max_charge_current;
 	unsigned int		max_charge_voltage;
@@ -408,7 +435,7 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	 * disable or enable the charging. We do it manually because it
 	 * depends on how the platform has configured the valid inputs.
 	 */
-	if (smb347_is_ps_online(smb)) {
+	if (smb347_is_ps_online(smb) && smb->temp_state != SMB347_TEMP_STOP) {
 		ret = smb347_charging_enable(smb);
 		if (ret < 0)
 			dev_err(smb->dev, "failed to enable charging\n");
@@ -503,6 +530,13 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 static int smb347_set_writable(struct smb347_charger *smb, bool writable,
 			       bool irq_toggle);
 
+/* Looks at the temperature of the battery now, and while there is a supply */
+static void smb347_temp_start(struct smb347_charger *smb)
+{
+	if (smb->hw_ready && smb->batt_temp)
+		queue_work(system_freezable_wq, &smb->temp_work);
+}
+
 /*
  * A supply that tells the kind of USB port (BC 1.2 by the USB controller)
  * gives the current to draw: 100 or 500 mA in the USB modes, more in the
@@ -521,6 +555,8 @@ static void smb347_external_power_changed(struct power_supply *psy)
 						    POWER_SUPPLY_PROP_CURRENT_MAX,
 						    &val))
 		return;
+
+	guard(mutex)(&smb->lock);
 
 	if (val.intval > 500000) {
 		limit = val.intval;
@@ -548,7 +584,142 @@ static void smb347_external_power_changed(struct power_supply *psy)
 	if (smb347_update_ps_status(smb) > 0) {
 		smb347_start_stop_charging(smb);
 		power_supply_changed(psy);
+		smb347_temp_start(smb);
 	}
+}
+
+static enum smb347_temp_state smb347_get_temp_state(struct smb347_charger *smb,
+						    int temp)
+{
+	int hard_cold = smb->hard_cold_temp_limit * 1000;
+	int hard_hot = smb->hard_hot_temp_limit * 1000;
+	int soft_cold = smb->soft_cold_temp_limit * 1000;
+	int soft_hot = smb->soft_hot_temp_limit * 1000;
+
+	if (smb->temp_state == SMB347_TEMP_STOP) {
+		hard_cold += SMB347_TEMP_HYSTERESIS;
+		hard_hot -= SMB347_TEMP_HYSTERESIS;
+	}
+	if (smb->temp_state != SMB347_TEMP_NORMAL) {
+		soft_cold += SMB347_TEMP_HYSTERESIS;
+		soft_hot -= SMB347_TEMP_HYSTERESIS;
+	}
+
+	if (temp < hard_cold || temp >= hard_hot)
+		return SMB347_TEMP_STOP;
+	if (temp < soft_cold || temp >= soft_hot)
+		return SMB347_TEMP_REDUCED;
+	return SMB347_TEMP_NORMAL;
+}
+
+static int smb347_set_temp_state(struct smb347_charger *smb,
+				 enum smb347_temp_state state)
+{
+	unsigned int cur = smb->max_charge_current;
+	int hw, ret;
+
+	if (state != SMB347_TEMP_NORMAL)
+		cur = min(cur, smb->charge_current_compensation);
+
+	hw = current_to_hw(fcc_tbl[smb->id], ARRAY_SIZE(fcc_tbl[smb->id]), cur);
+	if (hw < 0)
+		return hw;
+
+	ret = smb347_set_writable(smb, true, false);
+	if (ret < 0)
+		return ret;
+
+	ret = regmap_update_bits(smb->regmap, CFG_CHARGE_CURRENT,
+				 CFG_CHARGE_CURRENT_FCC_MASK,
+				 hw << CFG_CHARGE_CURRENT_FCC_SHIFT);
+	smb347_set_writable(smb, false, false);
+	if (ret < 0)
+		return ret;
+
+	smb->temp_state = state;
+	return smb347_start_stop_charging(smb);
+}
+
+static void smb347_temp_work(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(work, struct smb347_charger,
+						  temp_work);
+	enum smb347_temp_state state;
+	int temp, ret;
+
+	guard(mutex)(&smb->lock);
+
+	/* a cable coming in starts it again */
+	if (!smb347_is_ps_online(smb))
+		return;
+
+	ret = iio_read_channel_processed(smb->batt_temp, &temp);
+	if (ret < 0) {
+		dev_err_ratelimited(smb->dev,
+				    "failed to read the battery temperature: %d\n",
+				    ret);
+		goto out;
+	}
+
+	state = smb347_get_temp_state(smb, temp);
+	if (state != smb->temp_state) {
+		ret = smb347_set_temp_state(smb, state);
+		if (ret < 0) {
+			dev_err(smb->dev, "failed to follow the battery temperature: %d\n",
+				ret);
+			goto out;
+		}
+		dev_info(smb->dev, "battery at %d mC: charging %s\n", temp,
+			 state == SMB347_TEMP_STOP ? "stopped" :
+			 state == SMB347_TEMP_REDUCED ? "reduced" : "normal");
+		power_supply_changed(smb->usb ?: smb->mains);
+	}
+out:
+	alarm_start_timer(&smb->temp_alarm,
+			  ktime_set(SMB347_TEMP_PERIOD_SEC, 0), true);
+}
+
+static void smb347_temp_alarm(struct alarm *alarm, ktime_t now)
+{
+	struct smb347_charger *smb = container_of(alarm, struct smb347_charger,
+						  temp_alarm);
+
+	/* long enough for the work, when it wakes the system */
+	pm_wakeup_event(smb->dev, 1000);
+	queue_work(system_freezable_wq, &smb->temp_work);
+}
+
+/*
+ * The thermistor of the battery may not be on the charger but on an ADC: the
+ * limits of the battery that the charger would keep are then up to us.
+ */
+static int smb347_temp_init(struct smb347_charger *smb)
+{
+	if (!smb->batt_temp)
+		return 0;
+
+	if (smb->soft_cold_temp_limit == SMB3XX_TEMP_USE_DEFAULT ||
+	    smb->soft_hot_temp_limit == SMB3XX_TEMP_USE_DEFAULT ||
+	    smb->hard_cold_temp_limit == SMB3XX_TEMP_USE_DEFAULT ||
+	    smb->hard_hot_temp_limit == SMB3XX_TEMP_USE_DEFAULT ||
+	    !smb->max_charge_current || !smb->charge_current_compensation)
+		return dev_err_probe(smb->dev, -EINVAL,
+				     "no limits for the battery temperature\n");
+
+	INIT_WORK(&smb->temp_work, smb347_temp_work);
+	alarm_init(&smb->temp_alarm, ALARM_BOOTTIME, smb347_temp_alarm);
+	device_init_wakeup(smb->dev, true);
+
+	return 0;
+}
+
+static void smb347_temp_exit(struct smb347_charger *smb)
+{
+	if (!smb->batt_temp)
+		return;
+
+	disable_work_sync(&smb->temp_work);
+	alarm_cancel(&smb->temp_alarm);
 }
 
 static int smb347_set_voltage_limits(struct smb347_charger *smb)
@@ -605,6 +776,10 @@ static int smb347_set_temp_limits(struct smb347_charger *smb)
 		if (ret < 0)
 			return ret;
 	}
+
+	/* The thermistor is not on the charger, smb347_temp_work() reads it */
+	if (smb->batt_temp)
+		return 0;
 
 	if (smb->soft_cold_temp_limit != SMB3XX_TEMP_USE_DEFAULT) {
 		val = smb->soft_cold_temp_limit;
@@ -945,6 +1120,7 @@ static irqreturn_t smb347_interrupt(int irq, void *data)
 	if (irqstat_e & (IRQSTAT_E_USBIN_UV_IRQ | IRQSTAT_E_DCIN_UV_IRQ)) {
 		if (smb347_update_ps_status(smb) > 0) {
 			smb347_start_stop_charging(smb);
+			smb347_temp_start(smb);
 			if (smb->use_mains)
 				power_supply_changed(smb->mains);
 			if (smb->use_usb)
@@ -1441,6 +1617,8 @@ static int smb347_usb_vbus_set_current_limit(struct regulator_dev *rdev,
 	struct smb347_charger *smb = rdev_get_drvdata(rdev);
 	int ret;
 
+	guard(mutex)(&smb->lock);
+
 	ret = smb347_set_writable(smb, true, true);
 	if (ret < 0)
 		return ret;
@@ -1455,6 +1633,8 @@ static int smb347_usb_vbus_regulator_enable(struct regulator_dev *rdev)
 {
 	struct smb347_charger *smb = rdev_get_drvdata(rdev);
 	int ret, max_uA;
+
+	guard(mutex)(&smb->lock);
 
 	ret = smb347_set_writable(smb, true, true);
 	if (ret < 0)
@@ -1517,6 +1697,8 @@ static int smb347_usb_vbus_regulator_disable(struct regulator_dev *rdev)
 {
 	struct smb347_charger *smb = rdev_get_drvdata(rdev);
 	int ret;
+
+	guard(mutex)(&smb->lock);
 
 	ret = smb347_set_writable(smb, true, true);
 	if (ret < 0)
@@ -1612,11 +1794,20 @@ static int smb347_probe(struct i2c_client *client)
 		return -ENOMEM;
 	smb->dev = &client->dev;
 	smb->id = id->driver_data;
+	mutex_init(&smb->lock);
 	i2c_set_clientdata(client, smb);
 
 	smb347_dt_parse_dev_info(smb);
 	if (!smb->use_mains && !smb->use_usb)
 		return -EINVAL;
+
+	smb->batt_temp = devm_iio_channel_get(dev, "battery-temp");
+	if (IS_ERR(smb->batt_temp)) {
+		if (PTR_ERR(smb->batt_temp) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(smb->batt_temp),
+					     "failed to get the battery temperature\n");
+		smb->batt_temp = NULL;
+	}
 
 	smb->regmap = devm_regmap_init_i2c(client, &smb347_regmap);
 	if (IS_ERR(smb->regmap))
@@ -1639,6 +1830,10 @@ static int smb347_probe(struct i2c_client *client)
 	}
 
 	ret = smb347_get_battery_info(smb);
+	if (ret)
+		return ret;
+
+	ret = smb347_temp_init(smb);
 	if (ret)
 		return ret;
 
@@ -1665,6 +1860,7 @@ static int smb347_probe(struct i2c_client *client)
 	smb->hw_ready = true;
 	if (smb->usb)
 		smb347_external_power_changed(smb->usb);
+	smb347_temp_start(smb);
 
 	return 0;
 }
@@ -1673,6 +1869,7 @@ static void smb347_remove(struct i2c_client *client)
 {
 	struct smb347_charger *smb = i2c_get_clientdata(client);
 
+	smb347_temp_exit(smb);
 	smb347_usb_vbus_regulator_disable(smb->usb_rdev);
 	smb347_irq_disable(smb);
 }
