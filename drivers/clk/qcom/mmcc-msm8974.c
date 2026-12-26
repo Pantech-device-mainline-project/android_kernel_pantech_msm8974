@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/clk.h>
 #include <linux/bitops.h>
 #include <linux/err.h>
 #include <linux/platform_device.h>
@@ -487,7 +488,7 @@ static struct clk_rcg2 mdp_clk_src = {
 		.name = "mdp_clk_src",
 		.parent_data = mmcc_xo_mmpll0_dsi_hdmi_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_dsi_hdmi_gpll0),
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_shared_no_init_park_ops,
 	},
 };
 
@@ -2794,6 +2795,53 @@ detach:
 	return ret;
 }
 
+/*
+ * The MDP clocks of a picture the boot loader still sends. Each driver of the
+ * MDSS would turn them off after its probe, so hold them until all of them
+ * are there: from then on the display driver keeps what it needs.
+ */
+static struct clk_branch * const mmcc_msm8974_splash_clks[] = {
+	&mdss_ahb_clk, &mdss_axi_clk, &mdss_mdp_clk,
+};
+static struct clk *mmcc_msm8974_splash_held[ARRAY_SIZE(mmcc_msm8974_splash_clks)];
+
+static void mmcc_msm8974_splash_hold(struct device *dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mmcc_msm8974_splash_clks); i++)
+		if (!clk_hw_is_enabled(&mmcc_msm8974_splash_clks[i]->clkr.hw))
+			return;
+
+	for (i = 0; i < ARRAY_SIZE(mmcc_msm8974_splash_clks); i++) {
+		struct clk *clk = clk_hw_get_clk(&mmcc_msm8974_splash_clks[i]->clkr.hw, "splash");
+
+		if (IS_ERR(clk))
+			continue;
+		if (clk_prepare_enable(clk))
+			clk_put(clk);
+		else
+			mmcc_msm8974_splash_held[i] = clk;
+	}
+	dev_info(dev, "holding the clocks of the boot loader's picture\n");
+}
+
+static void mmcc_msm8974_sync_state(struct device *dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(mmcc_msm8974_splash_held); i++) {
+		if (!mmcc_msm8974_splash_held[i])
+			continue;
+		clk_disable_unprepare(mmcc_msm8974_splash_held[i]);
+		clk_put(mmcc_msm8974_splash_held[i]);
+		mmcc_msm8974_splash_held[i] = NULL;
+	}
+
+	/* what the power domain core does for a driver without a sync_state */
+	of_genpd_sync_state(dev->of_node);
+}
+
 static int mmcc_msm8974_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -2819,6 +2867,8 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 	if (ret || desc != &mmcc_msm8974_desc)
 		return ret;
 
+	mmcc_msm8974_splash_hold(&pdev->dev);
+
 	return mmcc_msm8974_get_gfx(&pdev->dev);
 }
 
@@ -2827,6 +2877,7 @@ static struct platform_driver mmcc_msm8974_driver = {
 	.driver		= {
 		.name	= "mmcc-msm8974",
 		.of_match_table = mmcc_msm8974_match_table,
+		.sync_state = mmcc_msm8974_sync_state,
 	},
 };
 module_platform_driver(mmcc_msm8974_driver);
