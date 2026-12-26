@@ -19,9 +19,11 @@
 #include <linux/firmware.h>
 #include <linux/i2c.h>
 #include <linux/input/mt.h>
+#include <linux/input/touch-overlay.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/list.h>
 #include <linux/of.h>
 #include <linux/property.h>
 #include <linux/slab.h>
@@ -366,6 +368,10 @@ struct mxt_data {
 	unsigned long t15_down;		/* T15 keys reported pressed */
 
 	struct touchscreen_properties prop;
+
+	/* Keys printed beside the screen, sensed as touches */
+	struct list_head overlay;
+	unsigned long overlay_screen;	/* touches that began on the screen */
 };
 
 struct mxt_vb2_buffer {
@@ -838,6 +844,44 @@ static void mxt_input_sync(struct mxt_data *data)
 	input_sync(data->input_dev);
 }
 
+/*
+ * With an overlay, returns true if the touch is not one of the screen: on a
+ * key, which is reported, or beside it. A touch that began on the screen
+ * stays there, at its edge, so that a swipe off the screen presses no key.
+ * The screen starts at (0, 0).
+ */
+static bool mxt_overlay_touch(struct mxt_data *data, int id, int *x, int *y)
+{
+	struct input_mt_pos pos = { .x = *x, .y = *y };
+
+	if (list_empty(&data->overlay))
+		return false;
+
+	if (!test_bit(id, &data->overlay_screen)) {
+		if (touch_overlay_process_contact(&data->overlay,
+						  data->input_dev, &pos, id))
+			return true;
+		__set_bit(id, &data->overlay_screen);
+	}
+
+	*x = min_t(int, *x, data->prop.max_x);
+	*y = min_t(int, *y, data->prop.max_y);
+	return false;
+}
+
+/* The keys only go up with a contact off them: give them one */
+static void mxt_overlay_release(struct mxt_data *data, int id)
+{
+	struct input_mt_pos pos = { .x = -1, .y = -1 };
+
+	if (list_empty(&data->overlay))
+		return;
+
+	if (!__test_and_clear_bit(id, &data->overlay_screen))
+		touch_overlay_process_contact(&data->overlay, data->input_dev,
+					      &pos, id);
+}
+
 static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 {
 	struct device *dev = &data->client->dev;
@@ -885,9 +929,13 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 		 * have happened.
 		 */
 		if (status & MXT_T9_RELEASE) {
+			mxt_overlay_release(data, id);
 			input_mt_report_slot_inactive(input_dev);
 			mxt_input_sync(data);
 		}
+
+		if (mxt_overlay_touch(data, id, &x, &y))
+			goto out;
 
 		/* if active, pressure must be non-zero */
 		if (!amplitude)
@@ -900,9 +948,11 @@ static void mxt_proc_t9_message(struct mxt_data *data, u8 *message)
 		input_report_abs(input_dev, ABS_MT_TOUCH_MAJOR, area);
 	} else {
 		/* Touch no longer active, close out slot */
+		mxt_overlay_release(data, id);
 		input_mt_report_slot_inactive(input_dev);
 	}
 
+out:
 	data->update_input = true;
 }
 
@@ -940,8 +990,8 @@ static void mxt_proc_t100_message(struct mxt_data *data, u8 *message)
 	int id;
 	u8 status;
 	u8 type = 0;
-	u16 x;
-	u16 y;
+	int x;
+	int y;
 	int distance = 0;
 	int tool = 0;
 	u8 major = 0;
@@ -1031,6 +1081,9 @@ static void mxt_proc_t100_message(struct mxt_data *data, u8 *message)
 		dev_dbg(dev, "[%u] type:%u x:%u y:%u a:%02X p:%02X v:%02X\n",
 			id, type, x, y, major, pressure, orientation);
 
+		if (mxt_overlay_touch(data, id, &x, &y))
+			goto out;
+
 		input_mt_report_slot_state(input_dev, tool, 1);
 		touchscreen_report_pos(input_dev, &data->prop, x, y, true);
 		input_report_abs(input_dev, ABS_MT_TOUCH_MAJOR, major);
@@ -1041,9 +1094,11 @@ static void mxt_proc_t100_message(struct mxt_data *data, u8 *message)
 		dev_dbg(dev, "[%u] release\n", id);
 
 		/* close out slot */
+		mxt_overlay_release(data, id);
 		input_mt_report_slot_inactive(input_dev);
 	}
 
+out:
 	data->update_input = true;
 }
 
@@ -2126,6 +2181,7 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 	int error;
 	unsigned int num_mt_slots;
 	unsigned int mt_flags = 0;
+	u16 max_x, max_y;
 	int i;
 
 	switch (data->multitouch) {
@@ -2178,9 +2234,21 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 
 	input_set_capability(input_dev, EV_KEY, BTN_TOUCH);
 
+	INIT_LIST_HEAD(&data->overlay);
+	data->overlay_screen = 0;
+	error = touch_overlay_map(&data->overlay, input_dev);
+	if (error) {
+		dev_err(dev, "Error %d mapping the overlay\n", error);
+		goto err_free_mem;
+	}
+
+	max_x = data->max_x;
+	max_y = data->max_y;
+	touch_overlay_get_touchscreen_abs(&data->overlay, &max_x, &max_y);
+
 	/* For single touch */
-	input_set_abs_params(input_dev, ABS_X, 0, data->max_x, 0, 0);
-	input_set_abs_params(input_dev, ABS_Y, 0, data->max_y, 0, 0);
+	input_set_abs_params(input_dev, ABS_X, 0, max_x, 0, 0);
+	input_set_abs_params(input_dev, ABS_Y, 0, max_y, 0, 0);
 
 	if (data->multitouch == MXT_TOUCH_MULTI_T9 ||
 	    (data->multitouch == MXT_TOUCH_MULTITOUCHSCREEN_T100 &&
@@ -2213,9 +2281,9 @@ static int mxt_initialize_input_device(struct mxt_data *data)
 	}
 
 	input_set_abs_params(input_dev, ABS_MT_POSITION_X,
-			     0, data->max_x, 0, 0);
+			     0, max_x, 0, 0);
 	input_set_abs_params(input_dev, ABS_MT_POSITION_Y,
-			     0, data->max_y, 0, 0);
+			     0, max_y, 0, 0);
 
 	if (data->multitouch == MXT_TOUCH_MULTI_T9 ||
 	    (data->multitouch == MXT_TOUCH_MULTITOUCHSCREEN_T100 &&
@@ -3299,6 +3367,8 @@ static void mxt_start(struct mxt_data *data)
 
 static void mxt_stop(struct mxt_data *data)
 {
+	int i;
+
 	switch (data->suspend_mode) {
 	case MXT_SUSPEND_T9_CTRL:
 		/* Touch disable */
@@ -3310,6 +3380,13 @@ static void mxt_stop(struct mxt_data *data)
 	default:
 		mxt_set_t7_power_cfg(data, MXT_POWER_CFG_DEEPSLEEP);
 		break;
+	}
+
+	/* No touch goes up in the sleep */
+	if (!list_empty(&data->overlay)) {
+		for (i = 0; i < data->input_dev->mt->num_slots; i++)
+			mxt_overlay_release(data, i);
+		input_sync(data->input_dev);
 	}
 
 	mxt_wakeup_toggle(data->client, false, false);
@@ -3451,6 +3528,7 @@ static int mxt_probe(struct i2c_client *client)
 	data->irq = client->irq;
 	i2c_set_clientdata(client, data);
 
+	INIT_LIST_HEAD(&data->overlay);
 	init_completion(&data->bl_completion);
 	init_completion(&data->reset_completion);
 	init_completion(&data->crc_completion);
