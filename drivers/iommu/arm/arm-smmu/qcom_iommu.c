@@ -23,6 +23,7 @@
 #include <linux/init.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_iommu.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
@@ -519,6 +520,39 @@ static int qcom_iommu_restore_sec_cfg(u32 sec_id, u32 spare)
 	return smp_call_on_cpu(0, qcom_iommu_restore_sec_cfg_cpu0, &cfg, false);
 }
 
+/*
+ * A buffer the boot loader still scans out by its physical address: map it
+ * alike in each domain before the context bank goes live, whoever owns it.
+ */
+static void qcom_iommu_map_direct(struct io_pgtable_ops *ops, struct device *dev)
+{
+	struct iommu_resv_region *region;
+	LIST_HEAD(regions);
+
+	iommu_get_resv_regions(dev, &regions);
+	list_for_each_entry(region, &regions, list) {
+		size_t done = 0, mapped;
+
+		if (region->type != IOMMU_RESV_DIRECT)
+			continue;
+
+		while (done < region->length) {
+			mapped = 0;
+			if (ops->map_pages(ops, region->start + done,
+					   region->start + done, SZ_4K,
+					   (region->length - done) / SZ_4K,
+					   region->prot, GFP_KERNEL, &mapped) ||
+			    !mapped) {
+				dev_err(dev, "failed to map %pa of the reserved region\n",
+					&region->start);
+				break;
+			}
+			done += mapped;
+		}
+	}
+	iommu_put_resv_regions(dev, &regions);
+}
+
 static int qcom_iommu_init_domain(struct iommu_domain *domain,
 				  struct qcom_iommu_dev *qcom_iommu,
 				  struct device *dev)
@@ -554,6 +588,8 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
 		ret = -ENOMEM;
 		goto out_clear_iommu;
 	}
+
+	qcom_iommu_map_direct(pgtbl_ops, dev);
 
 	domain->geometry.aperture_end = (1ULL << pgtbl_cfg.ias) - 1;
 	domain->geometry.force_aperture = true;
@@ -946,6 +982,7 @@ static const struct iommu_ops qcom_iommu_ops = {
 	.probe_device	= qcom_iommu_probe_device,
 	.device_group	= generic_device_group,
 	.of_xlate	= qcom_iommu_of_xlate,
+	.get_resv_regions = of_iommu_get_resv_regions,
 	.default_domain_ops = &(const struct iommu_domain_ops) {
 		.attach_dev	= qcom_iommu_attach_dev,
 		.map_pages	= qcom_iommu_map,
