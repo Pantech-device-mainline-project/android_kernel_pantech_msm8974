@@ -11,6 +11,7 @@
  */
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/qcom,spmi-vadc.h>
 #include <dt-bindings/power/summit,smb347-charger.h>
 
 / {
@@ -21,6 +22,30 @@
 		constant-charge-current-max-microamp = <2000000>;
 		precharge-current-microamp = <250000>;
 		charge-term-current-microamp = <50000>;
+		operating-range-celsius = <(-8) 58>;
+		alert-celsius = <2 48>;
+	};
+
+	/* the thermistor of the battery, in mV of its 1.8 V supply */
+	battery_therm: battery-therm {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		#io-channel-cells = <0>;
+		io-channels = <&pm8941_vadc VADC_LR_MUX1_BAT_THERM>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table =
+			<(-30000) 1639>, <(-25000) 1598>, <(-20000) 1551>, <(-15000) 1496>,
+			<(-10000) 1433>, <(-5000) 1365>, <0 1290>, <5000 1211>,
+			<10000 1129>, <15000 1046>, <20000 963>, <25000 882>,
+			<30000 804>, <35000 730>, <40000 661>, <45000 598>,
+			<50000 541>, <55000 489>, <60000 442>, <65000 401>,
+			<70000 364>, <75000 332>, <80000 303>;
+	};
+
+	thermal-zones {
+		battery-thermal {
+			thermal-sensors = <&battery_therm>;
+		};
 	};
 
 	i2c-charger {
@@ -37,6 +62,8 @@
 			compatible = "summit,smb347";
 			reg = <0x6>;
 			monitored-battery = <&battery>;
+			io-channels = <&battery_therm>;
+			io-channel-names = "battery-temp";
 			summit,enable-usb-charging;
 			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 			/* the USB controller tells the kind of port */
@@ -63,6 +90,15 @@
 		maxim,double-soc;
 		monitored-battery = <&battery>;
 		power-supplies = <&charger>;
+		io-channels = <&battery_therm>;
+		io-channel-names = "temp";
+	};
+};
+
+&pm8941_vadc {
+	channel@30 {
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
 	};
 };
 

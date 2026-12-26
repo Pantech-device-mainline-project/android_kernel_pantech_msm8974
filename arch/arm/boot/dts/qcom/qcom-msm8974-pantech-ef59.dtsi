@@ -143,6 +143,11 @@
 #include "qcom-msm8974-pantech-ef59-ef60-camera.dtsi"
 #include "qcom-msm8974-pantech-ef59-dmb.dtsi"
 
+&charger {
+	/* with a cold or warm battery */
+	summit,charge-current-compensation-microamp = <1200000>;
+};
+
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF59 */
 &fuel_gauge {
 	maxim,rcomp = /bits/ 8 <0x6a>;
