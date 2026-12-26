@@ -9,6 +9,7 @@
  */
 
 #include <linux/alarmtimer.h>
+#include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
@@ -43,12 +44,15 @@
 #define CFG_CHARGE_CURRENT_PCC_MASK		0x18
 #define CFG_CHARGE_CURRENT_PCC_SHIFT		3
 #define CFG_CHARGE_CURRENT_TC_MASK		0x07
+#define CFG_CHARGE_CURRENT_SMB349_FCC_MASK	0xf0
+#define CFG_CHARGE_CURRENT_SMB349_ICL_MASK	0x0f
 #define CFG_CURRENT_LIMIT			0x01
 #define CFG_CURRENT_LIMIT_DC_MASK		0xf0
 #define CFG_CURRENT_LIMIT_DC_SHIFT		4
 #define CFG_CURRENT_LIMIT_USB_MASK		0x0f
 #define CFG_VARIOUS_FUNCTION			0x02
 #define CFG_VARIOUS_FUNCTION_AICL_4500mV	BIT(3)
+#define CFG_VARIOUS_FUNCTION_AICL_EN		BIT(4)
 #define CFG_FLOAT_VOLTAGE			0x03
 #define CFG_FLOAT_VOLTAGE_FLOAT_MASK		0x3f
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_MASK	0xc0
@@ -82,6 +86,7 @@
 #define CFG_OTG_CURRENT_LIMIT_250mA		BIT(2)
 #define CFG_OTG_CURRENT_LIMIT_750mA		BIT(3)
 #define CFG_OTG_TEMP_THRESHOLD_SHIFT		4
+#define CFG_OTG_SMB349_CURRENT_LIMIT_MASK	0x0c
 #define CFG_OTG_CC_COMPENSATION_MASK		0xc0
 #define CFG_OTG_CC_COMPENSATION_SHIFT		6
 #define CFG_TEMP_LIMIT				0x0b
@@ -265,16 +270,21 @@ struct smb347_charger {
 enum smb_charger_chipid {
 	SMB345,
 	SMB347,
+	SMB349,
 	SMB358,
 	NUM_CHIP_TYPES,
 };
 
 /* Fast charge current in uA */
-static const unsigned int fcc_tbl[NUM_CHIP_TYPES][8] = {
+static const unsigned int fcc_tbl[NUM_CHIP_TYPES][16] = {
 	[SMB345] = {  200000,  450000,  600000,  900000,
 		     1300000, 1500000, 1800000, 2000000 },
 	[SMB347] = {  700000,  900000, 1200000, 1500000,
 		     1800000, 2000000, 2200000, 2500000 },
+	[SMB349] = { 1000000, 1200000, 1400000, 1600000,
+		     1800000, 2000000, 2200000, 2400000,
+		     2600000, 2800000, 3000000, 3200000,
+		     3400000, 3600000, 3800000, 4000000 },
 	[SMB358] = {  200000,  450000,  600000,  900000,
 		     1300000, 1500000, 1800000, 2000000 },
 };
@@ -296,11 +306,16 @@ static const unsigned int tc_tbl[NUM_CHIP_TYPES][8] = {
 };
 
 /* Input current limit in uA */
-static const unsigned int icl_tbl[NUM_CHIP_TYPES][10] = {
+static const unsigned int icl_tbl[NUM_CHIP_TYPES][16] = {
 	[SMB345] = {  300000,  500000,  700000, 1000000, 1500000,
 		     1800000, 2000000, 2000000, 2000000, 2000000 },
 	[SMB347] = {  300000,  500000,  700000,  900000, 1200000,
 		     1500000, 1800000, 2000000, 2200000, 2500000 },
+	/* the only input, whether of USB or of an adapter */
+	[SMB349] = {  500000,  900000, 1000000, 1100000, 1200000,
+		     1300000, 1500000, 1600000, 1700000, 1800000,
+		     2000000, 2200000, 2400000, 2500000, 3000000,
+		     3500000 },
 	[SMB358] = {  300000,  500000,  700000, 1000000, 1500000,
 		     1800000, 2000000, 2000000, 2000000, 2000000 },
 };
@@ -310,6 +325,14 @@ static const unsigned int ccc_tbl[NUM_CHIP_TYPES][4] = {
 	[SMB345] = {  200000,  450000,  600000,  900000 },
 	[SMB347] = {  250000,  700000,  900000, 1200000 },
 	[SMB358] = {  200000,  450000,  600000,  900000 },
+};
+
+/* Lowest float voltage in uV, the steps are of 20 mV */
+static const unsigned int float_min[NUM_CHIP_TYPES] = {
+	[SMB345] = 3500000,
+	[SMB347] = 3500000,
+	[SMB349] = 3460000,
+	[SMB358] = 3500000,
 };
 
 /* Convert register value to current using lookup table */
@@ -325,8 +348,9 @@ static int current_to_hw(const unsigned int *tbl, size_t size, unsigned int val)
 {
 	size_t i;
 
+	/* the chips with fewer steps leave the rest of their row at zero */
 	for (i = 0; i < size; i++)
-		if (val < tbl[i])
+		if (!tbl[i] || val < tbl[i])
 			break;
 	return i > 0 ? i - 1 : -EINVAL;
 }
@@ -450,23 +474,81 @@ static int smb347_start_stop_charging(struct smb347_charger *smb)
 	return ret;
 }
 
+static int smb347_set_writable(struct smb347_charger *smb, bool writable,
+			       bool irq_toggle);
+
+static int smb347_set_fast_charge_current(struct smb347_charger *smb,
+					  unsigned int cur)
+{
+	unsigned int mask = smb->id == SMB349 ?
+			    CFG_CHARGE_CURRENT_SMB349_FCC_MASK :
+			    CFG_CHARGE_CURRENT_FCC_MASK;
+	int ret;
+
+	ret = current_to_hw(fcc_tbl[smb->id], ARRAY_SIZE(fcc_tbl[smb->id]), cur);
+	if (ret < 0)
+		return ret;
+
+	return regmap_update_bits(smb->regmap, CFG_CHARGE_CURRENT, mask,
+				  ret << __ffs(mask));
+}
+
+static int smb347_set_usb_current_limit(struct smb347_charger *smb,
+					unsigned int cur)
+{
+	int ret;
+
+	ret = current_to_hw(icl_tbl[smb->id], ARRAY_SIZE(icl_tbl[smb->id]), cur);
+	if (ret < 0)
+		return ret;
+
+	if (smb->id != SMB349)
+		return regmap_update_bits(smb->regmap, CFG_CURRENT_LIMIT,
+					  CFG_CURRENT_LIMIT_USB_MASK, ret);
+
+	return regmap_update_bits(smb->regmap, CFG_CHARGE_CURRENT,
+				  CFG_CHARGE_CURRENT_SMB349_ICL_MASK, ret);
+}
+
+/*
+ * The Automatic Input Current Limit of the SMB349 stays where it settled when
+ * the limit rises: start it over.
+ */
+static int smb347_restart_aicl(struct smb347_charger *smb)
+{
+	int ret;
+
+	if (smb->id != SMB349)
+		return 0;
+
+	ret = smb347_set_writable(smb, true, false);
+	if (ret < 0)
+		return ret;
+
+	ret = regmap_clear_bits(smb->regmap, CFG_VARIOUS_FUNCTION,
+				CFG_VARIOUS_FUNCTION_AICL_EN);
+	if (!ret)
+		ret = regmap_set_bits(smb->regmap, CFG_VARIOUS_FUNCTION,
+				      CFG_VARIOUS_FUNCTION_AICL_EN);
+	smb347_set_writable(smb, false, false);
+
+	return ret;
+}
+
 static int smb347_set_charge_current(struct smb347_charger *smb)
 {
 	unsigned int id = smb->id;
 	int ret;
 
 	if (smb->max_charge_current) {
-		ret = current_to_hw(fcc_tbl[id], ARRAY_SIZE(fcc_tbl[id]),
-				    smb->max_charge_current);
-		if (ret < 0)
-			return ret;
-
-		ret = regmap_update_bits(smb->regmap, CFG_CHARGE_CURRENT,
-					 CFG_CHARGE_CURRENT_FCC_MASK,
-					 ret << CFG_CHARGE_CURRENT_FCC_SHIFT);
+		ret = smb347_set_fast_charge_current(smb, smb->max_charge_current);
 		if (ret < 0)
 			return ret;
 	}
+
+	/* The SMB349 has these elsewhere, it keeps the factory values */
+	if (id == SMB349)
+		return 0;
 
 	if (smb->pre_charge_current) {
 		ret = current_to_hw(pcc_tbl[id], ARRAY_SIZE(pcc_tbl[id]),
@@ -501,7 +583,7 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 	unsigned int id = smb->id;
 	int ret;
 
-	if (smb->mains_current_limit) {
+	if (smb->mains_current_limit && id != SMB349) {
 		ret = current_to_hw(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]),
 				    smb->mains_current_limit);
 		if (ret < 0)
@@ -515,22 +597,13 @@ static int smb347_set_current_limits(struct smb347_charger *smb)
 	}
 
 	if (smb->usb_hc_current_limit) {
-		ret = current_to_hw(icl_tbl[id], ARRAY_SIZE(icl_tbl[id]),
-				    smb->usb_hc_current_limit);
-		if (ret < 0)
-			return ret;
-
-		ret = regmap_update_bits(smb->regmap, CFG_CURRENT_LIMIT,
-					 CFG_CURRENT_LIMIT_USB_MASK, ret);
+		ret = smb347_set_usb_current_limit(smb, smb->usb_hc_current_limit);
 		if (ret < 0)
 			return ret;
 	}
 
 	return 0;
 }
-
-static int smb347_set_writable(struct smb347_charger *smb, bool writable,
-			       bool irq_toggle);
 
 /* Looks at the temperature of the battery now, and while there is a supply */
 static void smb347_temp_start(struct smb347_charger *smb)
@@ -565,11 +638,8 @@ static void smb347_external_power_changed(struct power_supply *psy)
 		if (smb->usb_hc_current_limit)
 			limit = min(limit, (int)smb->usb_hc_current_limit);
 
-		ret = current_to_hw(icl_tbl[smb->id], ARRAY_SIZE(icl_tbl[smb->id]),
-				    limit);
-		if (ret >= 0 && !smb347_set_writable(smb, true, false)) {
-			regmap_update_bits(smb->regmap, CFG_CURRENT_LIMIT,
-					   CFG_CURRENT_LIMIT_USB_MASK, ret);
+		if (!smb347_set_writable(smb, true, false)) {
+			smb347_set_usb_current_limit(smb, limit);
 			smb347_set_writable(smb, false, false);
 		}
 		cmd_b = CMD_B_HC_MODE;
@@ -579,6 +649,8 @@ static void smb347_external_power_changed(struct power_supply *psy)
 
 	ret = regmap_update_bits(smb->regmap, CMD_B, CMD_B_HC_MODE | CMD_B_USB5,
 				 cmd_b);
+	if (!ret && cmd_b == CMD_B_HC_MODE)
+		ret = smb347_restart_aicl(smb);
 	if (ret < 0)
 		dev_err(smb->dev, "failed to set the USB mode: %d\n", ret);
 
@@ -618,22 +690,16 @@ static int smb347_set_temp_state(struct smb347_charger *smb,
 				 enum smb347_temp_state state)
 {
 	unsigned int cur = smb->max_charge_current;
-	int hw, ret;
+	int ret;
 
 	if (state != SMB347_TEMP_NORMAL)
 		cur = min(cur, smb->charge_current_compensation);
-
-	hw = current_to_hw(fcc_tbl[smb->id], ARRAY_SIZE(fcc_tbl[smb->id]), cur);
-	if (hw < 0)
-		return hw;
 
 	ret = smb347_set_writable(smb, true, false);
 	if (ret < 0)
 		return ret;
 
-	ret = regmap_update_bits(smb->regmap, CFG_CHARGE_CURRENT,
-				 CFG_CHARGE_CURRENT_FCC_MASK,
-				 hw << CFG_CHARGE_CURRENT_FCC_SHIFT);
+	ret = smb347_set_fast_charge_current(smb, cur);
 	smb347_set_writable(smb, false, false);
 	if (ret < 0)
 		return ret;
@@ -746,7 +812,8 @@ static int smb347_set_voltage_limits(struct smb347_charger *smb)
 		ret = smb->max_charge_voltage;
 
 		/* uV */
-		ret = clamp_val(ret, 3500000, 4500000) - 3500000;
+		ret = clamp_val(ret, float_min[smb->id], 4500000) -
+		      float_min[smb->id];
 		ret /= 20000;
 
 		ret = regmap_update_bits(smb->regmap, CFG_FLOAT_VOLTAGE,
@@ -1256,6 +1323,14 @@ static int get_const_charge_current(struct smb347_charger *smb)
 	if (!smb347_is_ps_online(smb))
 		return -ENODATA;
 
+	if (id == SMB349) {
+		ret = regmap_read(smb->regmap, CFG_CHARGE_CURRENT, &v);
+		if (ret < 0)
+			return ret;
+
+		return fcc_tbl[id][v >> 4];
+	}
+
 	ret = regmap_read(smb->regmap, STAT_B, &v);
 	if (ret < 0)
 		return ret;
@@ -1296,7 +1371,7 @@ static int get_const_charge_voltage(struct smb347_charger *smb)
 	if (v > 0x3d)
 		v = 0x3d;
 
-	intval = 3500000 + v * 20000;
+	intval = float_min[smb->id] + v * 20000;
 
 	return intval;
 }
@@ -1600,6 +1675,10 @@ static int smb347_usb_vbus_get_current_limit(struct regulator_dev *rdev)
 	if (ret < 0)
 		return ret;
 
+	if (smb->id == SMB349)
+		return (FIELD_GET(CFG_OTG_SMB349_CURRENT_LIMIT_MASK, val) + 1) *
+		       250000;
+
 	/*
 	 * It's unknown what happens if this bit is unset due to lack of
 	 * access to the datasheet, assume it's limit-enable.
@@ -1618,7 +1697,10 @@ static int smb347_usb_vbus_set_new_current_limit(struct smb347_charger *smb,
 	unsigned int val = CFG_OTG_CURRENT_LIMIT_250mA;
 	int ret;
 
-	if (max_uA >= 750000)
+	if (smb->id == SMB349)
+		val = FIELD_PREP(CFG_OTG_SMB349_CURRENT_LIMIT_MASK,
+				 clamp(max_uA / 250000, 1, 4) - 1);
+	else if (max_uA >= 750000)
 		val |= CFG_OTG_CURRENT_LIMIT_750mA;
 
 	ret = regmap_update_bits(smb->regmap, CFG_OTG, mask, val);
@@ -1899,6 +1981,7 @@ static void smb347_shutdown(struct i2c_client *client)
 static const struct i2c_device_id smb347_id[] = {
 	{ .name = "smb345", .driver_data = SMB345 },
 	{ .name = "smb347", .driver_data = SMB347 },
+	{ .name = "smb349", .driver_data = SMB349 },
 	{ .name = "smb358", .driver_data = SMB358 },
 	{ }
 };
@@ -1907,6 +1990,7 @@ MODULE_DEVICE_TABLE(i2c, smb347_id);
 static const struct of_device_id smb3xx_of_match[] = {
 	{ .compatible = "summit,smb345" },
 	{ .compatible = "summit,smb347" },
+	{ .compatible = "summit,smb349" },
 	{ .compatible = "summit,smb358" },
 	{ },
 };
