@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/power/supply/summit,smb347-charger.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Battery charger driver for SMB345, SMB347 and SMB358
+title: Battery charger driver for SMB345, SMB347, SMB349 and SMB358
 
 maintainers:
   - David Heidelberg <david@ixit.cz>
@@ -15,6 +15,7 @@ properties:
     enum:
       - summit,smb345
       - summit,smb347
+      - summit,smb349
       - summit,smb358
 
   reg:
@@ -135,7 +136,28 @@ allOf:
         summit,charge-current-compensation-microamp:
           enum: [200000, 450000, 600000, 900000]
 
-    else:
+  - if:
+      properties:
+        compatible:
+          const: summit,smb349
+
+    then:
+      properties:
+        # USB and adapters share its only input
+        summit,enable-mains-charging: false
+        summit,mains-current-limit-microamp: false
+
+        summit,usb-current-limit-microamp:
+          enum: [ 500000, 900000, 1000000, 1100000, 1200000, 1300000,
+                  1500000, 1600000, 1700000, 1800000, 2000000, 2200000,
+                  2400000, 2500000, 3000000, 3500000]
+
+  - if:
+      properties:
+        compatible:
+          const: summit,smb347
+
+    then:
       properties:
         summit,mains-current-limit-microamp:
           enum: [ 300000, 500000, 700000, 900000, 1200000,
