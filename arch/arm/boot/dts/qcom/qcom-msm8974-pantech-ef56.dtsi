@@ -15,6 +15,14 @@
 	/* The aboot picks the DTB by these and by the board id of the variant */
 	qcom,msm-id = <126 0x20000>, <185 0x20000>, <186 0x20000>;
 
+	aliases {
+		/* User space knows the charger and the fuel gauge by these */
+		i2c0 = &blsp1_i2c2;
+		i2c1 = &blsp2_i2c5;
+		i2c2 = &blsp1_i2c5;
+		i2c3 = &blsp1_i2c6;
+	};
+
 	/* The vendor gpio_switch node of the Hall sensor of the cover */
 	switches {
 		compatible = "gpio-keys";
@@ -270,6 +278,7 @@
 #include "qcom-msm8974-pantech-audio.dtsi"
 #include "qcom-msm8974-pantech-imx135-camera.dtsi"
 #include "qcom-msm8974-pantech-ef56-dmb.dtsi"
+#include "qcom-msm8974-pantech-nfc.dtsi"
 
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF56 */
 &fuel_gauge {
@@ -279,6 +288,10 @@
 &mdss_dsi0_phy {
 	/* qcom,mdss-dsi-t-clk-pre and -post */
 	pantech,dsi-clk-pre-post = /bits/ 8 <0x36 0x1e>;
+};
+
+&nfc {
+	compatible = "nxp,pn544";
 };
 
 /* The panel of the EF60, with one more supply */

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * The NFC controller of the Pantech MSM8974 phones: an NXP PN547 on
- * BLSP1 QUP6, as the vendor kernel has it (pn547@28 at 400 kHz).
+ * BLSP1 QUP6, as the vendor kernel has it (pn547@28 at 400 kHz). The EF56
+ * has a PN544 on the same lines.
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */
@@ -21,7 +22,7 @@
 	 * buffer A2 under pin control (cxo_a2_pin of the vendor kernel): it
 	 * runs while the controller asserts CLK_REQ.
 	 */
-	nfc@28 {
+	nfc: nfc@28 {
 		compatible = "nxp,pn547";
 		reg = <0x28>;
 		interrupts-extended = <&tlmm 59 IRQ_TYPE_LEVEL_HIGH>;
