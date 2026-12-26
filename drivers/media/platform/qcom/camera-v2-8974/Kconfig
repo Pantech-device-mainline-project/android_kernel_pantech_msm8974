@@ -61,15 +61,29 @@ config PANTECH_CAMERA
 	  The Pantech sensor, actuator, EEPROM, flash and OIS drivers and
 	  the Pantech changes of the camera_v2 stack.
 
+config PANTECH_CAMERA_IMX135
+	bool
+
 config PANTECH_CAMERA_IMX214
-	def_bool PANTECH_CAMERA
+	bool
 
 config PANTECH_CAMERA_S5K6B2YX
 	def_bool PANTECH_CAMERA
 
+config PANTECH_CAMERA_EF59_SS
+	bool "Pantech VEGA Secret Note (ef59)"
+	depends on PANTECH_CAMERA
+	select PANTECH_CAMERA_IMX135
+
+config PANTECH_CAMERA_EF60_SS
+	bool "Pantech VEGA Secret Up (ef60)"
+	depends on PANTECH_CAMERA
+	select PANTECH_CAMERA_IMX135
+
 config PANTECH_CAMERA_EF63_SS
 	bool "Pantech VEGA Iron 2 (ef63)"
 	depends on PANTECH_CAMERA
+	select PANTECH_CAMERA_IMX214
 	select PANTECH_CAMERA_ADD_OIS
 
 config PANTECH_CAMERA_ADD_OIS
