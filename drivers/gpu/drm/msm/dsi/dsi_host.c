@@ -2521,6 +2521,22 @@ static void msm_dsi_sfpb_config(struct msm_dsi_host *msm_host, bool enable)
 			SFPB_GPREG_MASTER_PORT_EN(en));
 }
 
+/*
+ * The link clocks the boot loader left on, once its video has stopped. They
+ * have to go off while their PLL still runs: with the PLL gone by the PHY
+ * reset of the power-on, their RCGs no longer take a new configuration.
+ */
+void msm_dsi_host_splash_end(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	const struct msm_dsi_host_cfg_ops *ops = msm_host->cfg_hnd->ops;
+
+	pm_runtime_get_sync(&msm_host->pdev->dev);
+	if (!ops->link_clk_enable(msm_host))
+		ops->link_clk_disable(msm_host);
+	pm_runtime_put(&msm_host->pdev->dev);
+}
+
 int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
 			bool is_bonded_dsi, struct msm_dsi_phy *phy)

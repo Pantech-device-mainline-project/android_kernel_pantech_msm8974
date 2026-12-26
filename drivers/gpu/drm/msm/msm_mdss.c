@@ -378,6 +378,15 @@ static int mdp5_mdss_parse_clock(struct platform_device *pdev, struct clk_bulk_d
 	return num_clocks;
 }
 
+/* The MDP has the memory of the boot loader's picture as its memory-region */
+static bool mdp5_mdss_has_splash(struct device *dev)
+{
+	struct device_node *mdp __free(device_node) =
+		of_get_compatible_child(dev->of_node, "qcom,mdp5");
+
+	return mdp && of_property_present(mdp, "memory-region");
+}
+
 static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5)
 {
 	const struct msm_mdss_data *mdss_data;
@@ -385,9 +394,12 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	int ret;
 	int irq;
 
-	ret = msm_mdss_reset(&pdev->dev);
-	if (ret)
-		return ERR_PTR(ret);
+	/* a reset would end the boot loader's picture: MDP5 takes it over */
+	if (!is_mdp5 || !mdp5_mdss_has_splash(&pdev->dev)) {
+		ret = msm_mdss_reset(&pdev->dev);
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	msm_mdss = devm_kzalloc_obj(&pdev->dev, *msm_mdss);
 	if (!msm_mdss)

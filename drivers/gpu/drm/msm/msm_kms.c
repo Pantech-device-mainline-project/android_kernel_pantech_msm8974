@@ -6,6 +6,7 @@
  */
 
 #include <linux/aperture.h>
+#include <linux/iommu.h>
 #include <linux/kthread.h>
 #include <linux/sched/mm.h>
 #include <uapi/linux/sched/types.h>
@@ -184,7 +185,10 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 	struct device *mdp_dev = dev->dev;
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_kms *kms = priv->kms;
+	struct iommu_resv_region *region;
 	struct device *iommu_dev;
+	LIST_HEAD(regions);
+	u64 start = 0x1000;
 
 	/*
 	 * IOMMUs can be a part of MDSS device tree binding, or the
@@ -203,8 +207,15 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 	if (IS_ERR(mmu))
 		return ERR_CAST(mmu);
 
+	/* stay clear of what is mapped 1:1 for the boot loader's picture */
+	iommu_get_resv_regions(iommu_dev, &regions);
+	list_for_each_entry(region, &regions, list)
+		if (region->type == IOMMU_RESV_DIRECT)
+			start = max_t(u64, start, region->start + region->length);
+	iommu_put_resv_regions(iommu_dev, &regions);
+
 	vm = msm_gem_vm_create(dev, mmu, "mdp_kms",
-			       0x1000, 0x100000000 - 0x1000, true);
+			       start, 0x100000000 - start, true);
 	if (IS_ERR(vm)) {
 		dev_err(mdp_dev, "vm create, error %pe\n", vm);
 		mmu->funcs->destroy(mmu);
