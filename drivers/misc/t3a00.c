@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The T-DMB receiver INC T3A00 on SPI, as /dev/tdmb.
+ * The T-DMB receivers INC T3A00 and T3900 on SPI, as /dev/tdmb.
  *
  * It speaks the interface of the FCI FC8080 (uapi/linux/fc8080.h), so that
  * the same userspace drives both. The chip sequences are those of the INC
  * library in the Pantech downstream kernel (t3a00_process.c,
- * t3a00_rf_ctrl500.c), for its one setup there: commands and stream on SPI,
- * a 19.2 MHz clock, transmission mode I, the Korean band and one service at
- * a time.
+ * t3a00_rf_ctrl500.c and those of the T3900), for its one setup there:
+ * commands and stream on SPI, a 19.2 MHz clock, transmission mode I, the
+ * Korean band and one service at a time.
  *
  * The chip needs the organization of the sub-channel to play it, which the
  * FC8080 finds by itself: take it from the FIG 0/1 of the FIC, as it comes
@@ -83,17 +83,17 @@
 #define T3A00_PLL_10C		0x0880
 #define T3A00_FREQ_10C		196736
 
-/* The RF500 tuner: 208 registers, of which 16 depend on the channel */
-#define T3A00_RF_REGS		208
-#define T3A00_RF_DIFFS		16
+/* The RF500 tuner: up to 208 registers, of which 16 depend on the channel */
+#define T3A00_RF_REGS_MAX	208
+#define T3A00_RF_DIFFS_MAX	16
 
 struct t3a00_channel {
 	u32 freq_khz;
-	u8 regs[T3A00_RF_DIFFS];
+	u8 regs[T3A00_RF_DIFFS_MAX];
 };
 
 /* The tuner registers of 7A; the other channels change some of them */
-static const u8 t3a00_rf_base[T3A00_RF_REGS] = {
+static const u8 t3a00_rf_base[] = {
 	0x14, 0x01, 0x6a, 0x00, 0xad, 0x05, 0x55, 0x03, 0xe8, 0x43, 0x66, 0x0c,
 	0x21, 0x20, 0xd8, 0xb8, 0x3c, 0x7c, 0x48, 0x00, 0x00, 0x00, 0x01, 0x32,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x0a, 0x07, 0x60, 0x9a, 0x7b,
@@ -115,7 +115,7 @@ static const u8 t3a00_rf_base[T3A00_RF_REGS] = {
 };
 
 /* The registers that differ between the channels */
-static const u8 t3a00_rf_diff_reg[T3A00_RF_DIFFS] = {
+static const u8 t3a00_rf_diff_reg[] = {
 	0, 1, 2, 4, 5, 6, 18, 34, 36, 43, 44, 56, 83, 84, 85, 163,
 };
 
@@ -144,6 +144,55 @@ static const struct t3a00_channel t3a00_channels[] = {
 	{ 214736, { 0x1c, 0x01, 0xba, 0xad, 0x0b, 0xbb, 0x48, 0x9a, 0xf1, 0xff, 0xfa, 0x28, 0x04, 0x44, 0x22, 0x66 } },	/* 13C */
 };
 
+/* The same for the tuner of the T3900 */
+static const u8 t3900_rf_base[] = {
+	0x55, 0x9f, 0xf1, 0xf8, 0x02, 0x41, 0xfc, 0x00, 0x00, 0xc0, 0x00, 0x0c,
+	0xc3, 0x00, 0xc0, 0x40, 0x5a, 0x80, 0x03, 0xe8, 0x0c, 0xc0, 0x88, 0x33,
+	0x08, 0xf0, 0xf0, 0xd0, 0x02, 0x00, 0x12, 0x41, 0x4d, 0x0c, 0xe8, 0x03,
+	0xe8, 0xc1, 0x88, 0x08, 0xe0, 0x10, 0x40, 0xfc, 0x00, 0x00, 0x00, 0x00,
+	0x0f, 0x01, 0x00, 0x70, 0x4c, 0xf0, 0x8c, 0xf0, 0x80, 0xc0, 0xc0, 0x70,
+	0x70, 0x80, 0x10, 0x00, 0xee, 0xe0, 0x33, 0x44, 0x48, 0x33, 0x6e, 0x68,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x0b, 0x2b, 0x00, 0x80, 0x60, 0x00,
+	0x00, 0x00, 0x94, 0x44, 0x00, 0x15, 0x0f, 0x18, 0x18, 0x0e, 0x04, 0x00,
+	0x00, 0x00, 0xfb, 0xb0, 0x68, 0x20, 0x00, 0x08, 0x60, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0x00, 0x00, 0xe0, 0x00, 0x10, 0x00, 0x0f, 0x0c, 0x00, 0xf3,
+	0x00, 0x00, 0x80, 0x00, 0x78, 0x00, 0x07, 0x80, 0x00, 0x60, 0x00, 0x00,
+	0xf8, 0x00, 0x04, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00, 0xf0, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x80, 0x10, 0xc0, 0x10, 0x00, 0x08, 0x1c, 0xc0,
+	0x22, 0x96, 0xa5, 0xe0, 0xf0, 0xbf, 0xc0, 0x80, 0x03, 0x00, 0x05, 0xdc,
+	0x00, 0x05, 0xdc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 0x01, 0x00, 0xe0, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const u8 t3900_rf_diff_reg[] = {
+	20, 28, 30, 31, 33, 34, 59, 60, 64, 65, 173, 175,
+};
+
+static const struct t3a00_channel t3900_channels[] = {
+	{ 175280, { 0x0c, 0x02, 0x12, 0x41, 0x0c, 0xe8, 0x70, 0x70, 0xee, 0xe0, 0xbf, 0x80 } },	/* 7A */
+	{ 177008, { 0x0c, 0x02, 0x12, 0x44, 0x09, 0x11, 0x70, 0x70, 0xee, 0xe0, 0xff, 0x80 } },	/* 7B */
+	{ 178736, { 0x0c, 0x02, 0x12, 0x47, 0x05, 0x3a, 0x80, 0x60, 0xcc, 0xc0, 0xbf, 0x80 } },	/* 7C */
+	{ 181280, { 0x0c, 0x02, 0x12, 0x4b, 0x0c, 0xe8, 0x60, 0x60, 0xcc, 0xc0, 0xbf, 0x80 } },	/* 8A */
+	{ 183008, { 0x0c, 0x03, 0x1c, 0x45, 0x0d, 0x9a, 0x60, 0x60, 0xbb, 0xb0, 0xbf, 0x80 } },	/* 8B */
+	{ 184736, { 0x0c, 0x02, 0x13, 0x41, 0x05, 0x3a, 0x60, 0x60, 0xaa, 0xa0, 0xbf, 0x80 } },	/* 8C */
+	{ 187280, { 0x0c, 0x02, 0x13, 0x45, 0x0c, 0xe8, 0x60, 0x60, 0xaa, 0xa0, 0xbf, 0x80 } },	/* 9A */
+	{ 189008, { 0x0c, 0x02, 0x13, 0x48, 0x09, 0x11, 0x50, 0x50, 0x99, 0x90, 0xbf, 0x80 } },	/* 9B */
+	{ 190736, { 0x0c, 0x02, 0x13, 0x4b, 0x05, 0x3a, 0x50, 0x50, 0x99, 0x90, 0xbf, 0x80 } },	/* 9C */
+	{ 193280, { 0x0c, 0x02, 0x13, 0x4f, 0x0c, 0xe8, 0x50, 0x50, 0x99, 0x90, 0xbf, 0x80 } },	/* 10A */
+	{ 195008, { 0x0c, 0x02, 0x14, 0x42, 0x09, 0x12, 0x40, 0x40, 0x88, 0x80, 0xff, 0x50 } },	/* 10B */
+	{ 196736, { 0x0c, 0x02, 0x14, 0x45, 0x05, 0x3a, 0x40, 0x40, 0x88, 0x80, 0xff, 0x50 } },	/* 10C */
+	{ 199280, { 0x0c, 0x02, 0x14, 0x49, 0x0c, 0xe8, 0x40, 0x40, 0x88, 0x80, 0xbf, 0x80 } },	/* 11A */
+	{ 201008, { 0x0c, 0x03, 0x1f, 0x42, 0x0d, 0x9a, 0x40, 0x40, 0x77, 0x70, 0xbf, 0x80 } },	/* 11B */
+	{ 202736, { 0x0c, 0x02, 0x14, 0x4f, 0x05, 0x3a, 0x40, 0x40, 0x66, 0x60, 0xbf, 0x80 } },	/* 11C */
+	{ 205280, { 0x0c, 0x02, 0x15, 0x43, 0x0c, 0xe8, 0x40, 0x40, 0x66, 0x60, 0xbf, 0x80 } },	/* 12A */
+	{ 207008, { 0x0c, 0x02, 0x15, 0x46, 0x09, 0x11, 0x20, 0x20, 0x66, 0x60, 0xbf, 0x80 } },	/* 12B */
+	{ 208736, { 0x0c, 0x02, 0x15, 0x49, 0x05, 0x3a, 0x20, 0x20, 0x66, 0x60, 0xbf, 0x80 } },	/* 12C */
+	{ 211280, { 0x4c, 0x02, 0x15, 0x4d, 0x0c, 0xe8, 0x20, 0x20, 0x66, 0x60, 0xbf, 0x80 } },	/* 13A */
+	{ 213008, { 0x0c, 0x02, 0x16, 0x40, 0x09, 0x11, 0x20, 0x20, 0x66, 0x60, 0xbf, 0x80 } },	/* 13B */
+	{ 214736, { 0x0c, 0x02, 0x16, 0x43, 0x05, 0x3a, 0x20, 0x20, 0x66, 0x60, 0xbf, 0x80 } },	/* 13C */
+};
+
 /* The size in CU of a sub-channel of the short form, by its table index */
 static const u16 t3a00_uep_size[64] = {
 	16, 21, 24, 29, 35, 24, 29, 35, 42, 52, 29, 35, 42, 52, 32, 42,
@@ -169,7 +218,44 @@ enum t3a00_mode {
 	T3A00_MSC_MODE,		/* a service plays: the stream by interrupt */
 };
 
+struct t3a00;
+
+struct t3a00_reg {
+	u16 reg;
+	u16 val;
+};
+
+/* What differs between the chips */
+struct t3a00_chip {
+	const u8 *rf_base;
+	unsigned int rf_regs;
+	const u8 *rf_diff_reg;
+	unsigned int rf_diffs;
+	const struct t3a00_channel *channels;	/* 21 of them */
+
+	const struct t3a00_reg *init;
+	unsigned int num_init;
+	u16 gen10;			/* for the 19.2 MHz clock, on the T3A00 */
+	unsigned int reset_ms;		/* from the reset to the first access */
+
+	u16 fic_reg;			/* where a new FIC shows, and its bit */
+	u16 fic_ready;
+	bool deint_burst;		/* the deinterleaver of the T3900 */
+
+	const u16 (*rssi)[2];		/* -dBm by the gain of the tuner */
+	unsigned int num_rssi;
+	unsigned int good_pcber;	/* below it the signal is at its best */
+
+	int (*setup)(struct t3a00 *t);
+	int (*set_channel)(struct t3a00 *t, u32 freq_khz);
+	void (*rf_settings)(struct t3a00 *t, bool play);
+	bool (*sync)(struct t3a00 *t);
+	void (*halt)(struct t3a00 *t);
+	unsigned int (*gain)(struct t3a00 *t);
+};
+
 struct t3a00 {
+	const struct t3a00_chip *chip;
 	struct device *dev;
 	struct spi_device *spi;
 	struct gpio_desc *power_gpio;
@@ -282,21 +368,12 @@ static int t3a00_set_pll(struct t3a00 *t, u16 r1, u16 r2, u16 r3, u16 r4)
 	return t3a00_read(t, T3A00_GEN + 0x05) & BIT(0) ? 0 : -EIO;
 }
 
-/* INC_READY: the PLL for the channel, then the tuner */
-static int t3a00_ready(struct t3a00 *t, u32 freq_khz)
+/* 10C has a PLL of its own, against a spur */
+static int t3a00_set_channel(struct t3a00 *t, u32 freq_khz)
 {
-	const struct t3a00_channel *ch = NULL;
-	u8 regs[T3A00_RF_REGS];
 	u16 pll = t3a00_read(t, T3A00_GEN + 0x01);
-	int i, ret;
+	int ret;
 
-	for (i = 0; i < ARRAY_SIZE(t3a00_channels); i++)
-		if (t3a00_channels[i].freq_khz == freq_khz)
-			ch = &t3a00_channels[i];
-	if (!ch)
-		return -EINVAL;
-
-	/* 10C has a PLL of its own, against a spur */
 	if (freq_khz == T3A00_FREQ_10C) {
 		if (pll != T3A00_PLL_10C) {
 			ret = t3a00_set_pll(t, T3A00_PLL_10C, 0x0d03, 0x5556, 0x3850);
@@ -313,10 +390,46 @@ static int t3a00_ready(struct t3a00 *t, u32 freq_khz)
 		t3a00_write(t, T3A00_PHY + 0xf9, 0x0000);
 	}
 
-	memcpy(regs, t3a00_rf_base, sizeof(regs));
-	for (i = 0; i < T3A00_RF_DIFFS; i++)
-		regs[t3a00_rf_diff_reg[i]] = ch->regs[i];
-	for (i = 0; i < T3A00_RF_REGS; i++)
+	return 0;
+}
+
+/* The channels with a spur of the clock get the other filter */
+static int t3900_set_channel(struct t3a00 *t, u32 freq_khz)
+{
+	bool spur = freq_khz == 189008 || freq_khz == 196736 ||
+		    freq_khz == 205280 || freq_khz == 213008;
+	u16 v;
+
+	v = t3a00_read(t, T3A00_PHY + 0xc6) & ~BIT(3);
+	t3a00_write(t, T3A00_PHY + 0xc6, spur ? v | BIT(3) : v);
+	v = t3a00_read(t, T3A00_PHY + 0x41) & 0xfc00;
+	t3a00_write(t, T3A00_PHY + 0x41, v | (spur ? 0x0111 : 0x00cc));
+
+	return 0;
+}
+
+/* INC_READY: the clocks for the channel, then the tuner */
+static int t3a00_ready(struct t3a00 *t, u32 freq_khz)
+{
+	const struct t3a00_chip *chip = t->chip;
+	const struct t3a00_channel *ch = NULL;
+	u8 regs[T3A00_RF_REGS_MAX];
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(t3a00_channels); i++)
+		if (chip->channels[i].freq_khz == freq_khz)
+			ch = &chip->channels[i];
+	if (!ch)
+		return -EINVAL;
+
+	ret = chip->set_channel(t, freq_khz);
+	if (ret)
+		return ret;
+
+	memcpy(regs, chip->rf_base, chip->rf_regs);
+	for (i = 0; i < chip->rf_diffs; i++)
+		regs[chip->rf_diff_reg[i]] = ch->regs[i];
+	for (i = 0; i < chip->rf_regs; i++)
 		t3a00_write(t, T3A00_RF + i, regs[i]);
 
 	return 0;
@@ -353,12 +466,24 @@ static void t3a00_rf_settings(struct t3a00 *t, bool play)
 	}
 }
 
-/* INC_SYNCDETECTOR: wait for the sync, or give up early on no signal */
-static bool t3a00_sync(struct t3a00 *t)
+/* On the T3900 it is the delays of the gain control, in IF and in RF */
+static void t3900_rf_settings(struct t3a00 *t, bool play)
 {
-	unsigned int state, seen = 0, ticks = 0, off_ref = 0;
+	unsigned int if_delay = play ? 1000 : 1500, rf_delay = play ? 1100 : 1500;
+	u16 v = t3a00_read(t, T3A00_PHY + 0x41) & 0x0fff;
 
-	t3a00_rf_settings(t, false);
+	t3a00_write(t, T3A00_PHY + 0x41, v | (play ? 0x4000 : 0xc000));
+	t3a00_write(t, T3A00_RF + 0xb6, if_delay & 0xff);
+	t3a00_write(t, T3A00_RF + 0xb5, if_delay >> 8);
+	t3a00_write(t, T3A00_RF + 0xb4, 0);
+	t3a00_write(t, T3A00_RF + 0xb3, rf_delay & 0xff);
+	t3a00_write(t, T3A00_RF + 0xb2, rf_delay >> 8);
+	t3a00_write(t, T3A00_RF + 0xb1, 0);
+}
+
+static void t3a00_start_sync(struct t3a00 *t)
+{
+	t->chip->rf_settings(t, false);
 
 	/* Power down outside the sub-channel: off until the service starts */
 	t3a00_write(t, T3A00_PHY + 0xa8, 0x3000);
@@ -366,6 +491,14 @@ static bool t3a00_sync(struct t3a00 *t)
 
 	t3a00_write(t, T3A00_PHY + 0xbc, 0x4088);
 	t3a00_write(t, T3A00_PHY + 0x3a, 0x0001);
+}
+
+/* INC_SYNCDETECTOR: wait for the sync, or give up early on no signal */
+static bool t3a00_sync(struct t3a00 *t)
+{
+	unsigned int state, seen = 0, ticks = 0, off_ref = 0;
+
+	t3a00_start_sync(t);
 	msleep(180);
 
 	for (;;) {
@@ -407,12 +540,59 @@ static bool t3a00_sync(struct t3a00 *t)
 	}
 }
 
-/* INC_STOP */
-static void t3a00_halt(struct t3a00 *t)
+static bool t3900_sync(struct t3a00 *t)
+{
+	unsigned int ticks, quiet = 0;
+	bool null_seen = false;
+
+	t3a00_start_sync(t);
+	msleep(200);
+
+	for (ticks = 1; ticks < T3A00_SYNC_TIMEOUT_MS / 20; ticks++) {
+		unsigned int state, level, power, corr, coarse;
+
+		msleep(20);
+
+		state = t3a00_oper_state(t);
+		level = t3a00_read(t, T3A00_PHY + 0x14) & 0x0f00;
+		power = t3a00_read(t, T3A00_PHY + 0x16);
+		corr = t3a00_read(t, T3A00_PHY + 0x2c) >> 10;
+		coarse = t3a00_read(t, T3A00_PHY + 0x1c) & 0x0fff;
+
+		if (state >= T3A00_OPER_SYNC) {
+			t3a00_write(t, T3A00_PHY + 0xbc, 0x4008);
+			return true;
+		}
+
+		if (state >= 2)
+			null_seen = true;
+
+		if (!null_seen) {
+			/* No null symbol: no signal, at once or in 800 ms */
+			if (corr < 1 || corr > 6)
+				return false;
+			if (power <= 0x2000 && coarse == 0xf && ++quiet > 2)
+				return false;
+			if (ticks >= 800 / 20)
+				return false;
+			continue;
+		}
+
+		/* Too strong, or too weak, to ever get in sync */
+		if (ticks >= 300 / 20 && !level)
+			return false;
+		if (ticks < 1500 / 20 && power && power <= 0x5000)
+			return false;
+	}
+
+	return false;
+}
+
+/* Stop the demodulator, and wait for it */
+static void t3a00_stop_phy(struct t3a00 *t)
 {
 	int i;
 
-	t3a00_write(t, T3A00_RS + 0x00, 0x0000);
 	t3a00_write(t, T3A00_PHY + 0x3b, 0x4000);
 	msleep(25);
 
@@ -424,47 +604,134 @@ static void t3a00_halt(struct t3a00 *t)
 	dev_dbg(t->dev, "the demodulator did not stop\n");
 }
 
+/* INC_STOP */
+static void t3a00_halt(struct t3a00 *t)
+{
+	t3a00_write(t, T3A00_RS + 0x00, 0x0000);
+	t3a00_stop_phy(t);
+}
+
+/* The T3900 has its deinterleaver stop first, and its stream buffer cleared */
+static void t3900_halt(struct t3a00 *t)
+{
+	int i;
+
+	t3a00_write(t, T3A00_RS + 0x00, 0x0000);
+
+	if (t3a00_read(t, T3A00_DEINT + 0x01) == 0x0011) {
+		t3a00_write(t, T3A00_DEINT + 0x01, 0x0001);
+		for (i = 0; i < 10; i++) {
+			u16 v = t3a00_read(t, T3A00_DEINT + 0x01);
+
+			if (v != 0xffff && (v & 0x8000))
+				break;
+			msleep(10);
+		}
+	}
+
+	t3a00_set_bits(t, T3A00_MPI + 0x00, 0x8000);
+	t3a00_stop_phy(t);
+}
+
 /* INC_INIT, for mode I, the stream on SPI and a clock of 19.2 MHz */
+static const struct t3a00_reg t3a00_init_regs[] = {
+	{ T3A00_VTB + 0x00, 0x8000 },
+	{ T3A00_VTB + 0x01, 0x0141 },	/* the CRC of the FIC left to the host */
+	{ T3A00_VTB + 0x05, 0x0008 },
+	{ T3A00_RS + 0x01, 0x014c },	/* the TS errors of the RS BER */
+	{ T3A00_RS + 0x09, 0x000c },
+	{ T3A00_PHY + 0x00, 0xf0ff },
+	{ T3A00_PHY + 0x88, 0x2210 },
+	{ T3A00_PHY + 0x98, 0x0000 },
+	{ T3A00_PHY + 0x41, 0xcccc },
+	{ T3A00_PHY + 0xb0, 0x8320 },
+	{ T3A00_PHY + 0xb4, 0x4c01 },
+	{ T3A00_PHY + 0xbc, 0x4088 },
+	{ T3A00_PHY + 0x40, 0xe05c },	/* resync by itself */
+	{ T3A00_PHY + 0x8c, 0x0183 },
+	{ T3A00_PHY + 0xf4, 0xc31f },
+	{ T3A00_PHY + 0xeb, 0x0037 },
+	{ T3A00_DEINT + 0x01, 0x0001 },
+	{ T3A00_RS + 0x0a, 0x80f0 },
+	/* Mode I */
+	{ T3A00_PHY + 0xd0, 0x7f1f },
+	{ T3A00_PHY + 0x80, 0x4082 },
+	{ T3A00_PHY + 0x90, 0x0430 },
+	{ T3A00_PHY + 0xc8, 0x3f31 },
+	/* The stream: SPI, CS active low, clock active high, 4 MHz */
+	{ T3A00_MPI + 0x01, 0x2206 },
+	{ T3A00_MPI + 0x00, 0x0025 },
+	{ T3A00_MPI + 0x02, T3A00_MPI_CS_SIZE },
+	{ T3A00_MPI + 0x04, T3A00_MSC_CHUNK },
+	{ T3A00_MPI + 0x05, T3A00_MSC_CHUNK - 188 },
+};
+
+static const struct t3a00_reg t3900_init_regs[] = {
+	{ T3A00_VTB + 0x00, 0x8000 },
+	{ T3A00_VTB + 0x01, 0x0141 },	/* the CRC of the FIC left to the host */
+	{ T3A00_VTB + 0x05, 0x0008 },
+	{ T3A00_RS + 0x01, 0x014c },	/* the TS errors of the RS BER */
+	{ T3A00_RS + 0x09, 0x000c },
+	{ T3A00_PHY + 0x00, 0xf0ff },
+	{ T3A00_PHY + 0x88, 0x2210 },
+	{ T3A00_PHY + 0x98, 0x0000 },
+	{ T3A00_PHY + 0x41, 0xcccc },
+	{ T3A00_PHY + 0xb0, 0x8320 },
+	{ T3A00_PHY + 0xb4, 0x4c01 },
+	{ T3A00_PHY + 0xbc, 0x4088 },
+	{ T3A00_PHY + 0x40, 0xe05c },	/* resync by itself */
+	{ T3A00_PHY + 0x8c, 0x0186 },
+	{ T3A00_RS + 0x0a, 0x80f0 },
+	/* Mode I */
+	{ T3A00_PHY + 0xd0, 0x7f1f },
+	{ T3A00_PHY + 0x80, 0x4082 },
+	{ T3A00_PHY + 0x90, 0x0430 },
+	{ T3A00_PHY + 0xc8, 0x3ff1 },
+	/* The stream: SPI, CS active low, clock active high, 4 MHz */
+	{ T3A00_MPI + 0x01, 0x2206 },
+	{ T3A00_MPI + 0x00, 0x0025 },
+	{ T3A00_MPI + 0x02, T3A00_MPI_CS_SIZE },
+	{ T3A00_MPI + 0x04, T3A00_MSC_CHUNK },
+	{ T3A00_MPI + 0x05, T3A00_MSC_CHUNK - 188 },
+};
+
+static int t3a00_setup(struct t3a00 *t)
+{
+	t3a00_write(t, T3A00_MPI + 0x00, 0x0005);
+
+	return t3a00_set_pll(t, T3A00_PLL_DEFAULT, 0x03d3, 0x70a3, 0xd740);
+}
+
+static int t3900_setup(struct t3a00 *t)
+{
+	static const struct t3a00_reg pll[] = {
+		{ T3A00_GEN + 0x01, 0x0003 },
+		{ T3A00_GEN + 0x02, 0x0086 },
+		{ T3A00_GEN + 0x03, 0x0066 },
+		{ T3A00_GEN + 0x04, 0x6666 },
+		{ T3A00_GEN + 0x05, 0x0075 },
+		{ T3A00_GEN + 0x06, 0x0000 },
+		{ T3A00_GEN + 0x07, 0x0000 },
+		{ T3A00_GEN + 0x00, 0xffff },
+		{ T3A00_GEN + 0x21, 0x7fff },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pll); i++)
+		t3a00_write(t, pll[i].reg, pll[i].val);
+	msleep(10);
+
+	return t3a00_read(t, T3A00_GEN + 0x09) & BIT(0) ? 0 : -EIO;
+}
+
 static int t3a00_init(struct t3a00 *t)
 {
-	static const struct { u16 reg, val; } init[] = {
-		{ T3A00_VTB + 0x00, 0x8000 },
-		{ T3A00_VTB + 0x01, 0x0141 },	/* the CRC of the FIC left to the host */
-		{ T3A00_VTB + 0x05, 0x0008 },
-		{ T3A00_RS + 0x01, 0x014c },	/* the TS errors of the RS BER */
-		{ T3A00_RS + 0x09, 0x000c },
-		{ T3A00_PHY + 0x00, 0xf0ff },
-		{ T3A00_PHY + 0x88, 0x2210 },
-		{ T3A00_PHY + 0x98, 0x0000 },
-		{ T3A00_PHY + 0x41, 0xcccc },
-		{ T3A00_PHY + 0xb0, 0x8320 },
-		{ T3A00_PHY + 0xb4, 0x4c01 },
-		{ T3A00_PHY + 0xbc, 0x4088 },
-		{ T3A00_PHY + 0x40, 0xe05c },	/* resync by itself */
-		{ T3A00_PHY + 0x8c, 0x0183 },
-		{ T3A00_PHY + 0xf4, 0xc31f },
-		{ T3A00_PHY + 0xeb, 0x0037 },
-		{ T3A00_DEINT + 0x01, 0x0001 },
-		{ T3A00_RS + 0x0a, 0x80f0 },
-		/* Mode I */
-		{ T3A00_PHY + 0xd0, 0x7f1f },
-		{ T3A00_PHY + 0x80, 0x4082 },
-		{ T3A00_PHY + 0x90, 0x0430 },
-		{ T3A00_PHY + 0xc8, 0x3f31 },
-		/* The stream: SPI, CS active low, clock active high, 4 MHz */
-		{ T3A00_MPI + 0x01, 0x2206 },
-		{ T3A00_MPI + 0x00, 0x0025 },
-		{ T3A00_MPI + 0x02, T3A00_MPI_CS_SIZE },
-		{ T3A00_MPI + 0x04, T3A00_MSC_CHUNK },
-		{ T3A00_MPI + 0x05, T3A00_MSC_CHUNK - 188 },
-	};
+	const struct t3a00_chip *chip = t->chip;
 	unsigned int i;
 	u16 id;
 	int ret;
 
-	t3a00_write(t, T3A00_MPI + 0x00, 0x0005);
-
-	ret = t3a00_set_pll(t, T3A00_PLL_DEFAULT, 0x03d3, 0x70a3, 0xd740);
+	ret = chip->setup(t);
 	if (ret) {
 		dev_err(t->dev, "the PLL did not lock\n");
 		return ret;
@@ -472,19 +739,20 @@ static int t3a00_init(struct t3a00 *t)
 
 	id = t3a00_read(t, T3A00_PHY + 0x10);
 	if ((id & 0xf00) < 0xa00) {
-		dev_err(t->dev, "no T3A00: %#06x\n", id);
+		dev_err(t->dev, "no receiver: %#06x\n", id);
 		return -ENODEV;
 	}
 
 	t3a00_write(t, T3A00_PHY + 0x3b, 0xffff);
-	t3a00_write(t, T3A00_GEN + 0x10, 0x0422);
+	if (chip->gen10)
+		t3a00_write(t, T3A00_GEN + 0x10, chip->gen10);
 	msleep(10);
 
 	t3a00_write(t, T3A00_INT + 0x00, T3A00_INT_CTRL);
-	for (i = 0; i < ARRAY_SIZE(init); i++)
-		t3a00_write(t, init[i].reg, init[i].val);
+	for (i = 0; i < chip->num_init; i++)
+		t3a00_write(t, chip->init[i].reg, chip->init[i].val);
 
-	ret = t3a00_ready(t, t3a00_channels[0].freq_khz);
+	ret = t3a00_ready(t, chip->channels[0].freq_khz);
 	msleep(100);
 
 	return ret;
@@ -652,7 +920,7 @@ static int t3a00_power_on(struct t3a00 *t)
 	gpiod_set_value_cansleep(t->power_gpio, 1);
 	msleep(10);
 	gpiod_set_value_cansleep(t->reset_gpio, 0);
-	msleep(10);
+	msleep(t->chip->reset_ms);
 
 	ret = t3a00_init(t);
 	if (ret) {
@@ -674,7 +942,7 @@ static void t3a00_stop(struct t3a00 *t)
 {
 	if (t->mode == T3A00_MSC_MODE) {
 		t3a00_idle(t);
-		t3a00_halt(t);
+		t->chip->halt(t);
 		t->freq_khz = 0;
 	} else {
 		t3a00_idle(t);
@@ -687,7 +955,7 @@ static int t3a00_tune_to(struct t3a00 *t, u32 freq_khz, bool *locked)
 	int ret;
 
 	t3a00_idle(t);
-	t3a00_halt(t);
+	t->chip->halt(t);
 	t->freq_khz = 0;
 	memset(t->subch, 0, sizeof(t->subch));
 
@@ -701,7 +969,7 @@ static int t3a00_tune_to(struct t3a00 *t, u32 freq_khz, bool *locked)
 		t->tuned_once = true;
 	}
 
-	*locked = t3a00_sync(t);
+	*locked = t->chip->sync(t);
 	if (*locked)
 		t->freq_khz = freq_khz;
 
@@ -737,7 +1005,7 @@ static bool t3a00_find_subch(struct t3a00 *t, u8 subch_id)
 			return true;
 
 		msleep(T3A00_FRAME_MS / 4);
-		if (!(t3a00_read(t, T3A00_VTB + 0x0f) & BIT(1)))
+		if (!(t3a00_read(t, t->chip->fic_reg) & t->chip->fic_ready))
 			continue;
 		if (t3a00_read_fic(t))
 			t3a00_parse_fic(t, t->buf, T3A00_FIC_SIZE);
@@ -754,7 +1022,8 @@ static void t3a00_start_subch(struct t3a00 *t, u8 subch_id, bool dmb)
 	unsigned int first, last;
 	u16 v;
 
-	t3a00_write(t, T3A00_DEINT + 0x01, 0x0000);
+	if (!t->chip->deint_burst)
+		t3a00_write(t, T3A00_DEINT + 0x01, 0x0000);
 	t3a00_write(t, T3A00_RS + 0x00, 0x0000);
 
 	t3a00_write(t, T3A00_DEINT + 0x02, (subch_id & 0x3f) << 10 | s->start);
@@ -789,8 +1058,13 @@ static void t3a00_start_subch(struct t3a00 *t, u8 subch_id, bool dmb)
 	t3a00_set_bits(t, T3A00_VTB + 0x00, 0x0001);
 	t3a00_set_bits(t, T3A00_RS + 0x00, 0x8000);
 
-	t3a00_write(t, T3A00_DEINT + 0x00, 0x0001);
-	t3a00_write(t, T3A00_DEINT + 0x01, 0x0001);
+	if (t->chip->deint_burst) {
+		t3a00_write(t, T3A00_DEINT + 0x01, 0x0011);
+		t3a00_write(t, T3A00_DEINT + 0x00, 0x0001);
+	} else {
+		t3a00_write(t, T3A00_DEINT + 0x00, 0x0001);
+		t3a00_write(t, T3A00_DEINT + 0x01, 0x0001);
+	}
 	t3a00_set_bits(t, T3A00_MPI + 0x00, 0x8000);
 }
 
@@ -821,7 +1095,7 @@ static int t3a00_start(struct t3a00 *t, struct fc8080_service *svc)
 	}
 
 	t3a00_start_subch(t, svc->subch_id, svc->type == FC8080_SERVICE_DMB);
-	t3a00_rf_settings(t, true);
+	t->chip->rf_settings(t, true);
 
 	t->subch_id = svc->subch_id;
 	t->mode = T3A00_MSC_MODE;
@@ -832,7 +1106,7 @@ static int t3a00_start(struct t3a00 *t, struct fc8080_service *svc)
 }
 
 /* The levels of the vendor, by the BER before Viterbi, folded into 0 to 4 */
-static u32 t3a00_ant_level(u32 pcber)
+static u32 t3a00_ant_level(struct t3a00 *t, u32 pcber)
 {
 	if (pcber >= 1150)
 		return 0;
@@ -840,38 +1114,57 @@ static u32 t3a00_ant_level(u32 pcber)
 		return 1;
 	if (pcber >= 600)
 		return 2;
-	if (pcber >= 180)
+	if (pcber >= t->chip->good_pcber)
 		return 3;
 	return 4;
 }
 
 /*
- * The input level from the gain of the tuner, as INC_GET_RSSI: 10 for the
- * strongest to 100 for the weakest, taken as -dBm.
+ * The input level from the gain of the tuner, as INC_GET_RSSI: from the
+ * weakest to the strongest, taken as -dBm.
  */
+static const u16 t3a00_rssi_table[][2] = {
+	{ 100, 4060 }, { 90, 3470 }, { 80, 3000 }, { 70, 2630 },
+	{ 60, 2120 }, { 50, 1610 }, { 40, 1220 }, { 30, 770 },
+	{ 20, 370 }, { 10, 16 },
+};
+
+static const u16 t3900_rssi_table[][2] = {
+	{ 100, 1190 }, { 95, 1120 }, { 90, 1055 }, { 85, 995 },
+	{ 80, 930 }, { 75, 875 }, { 70, 790 }, { 65, 700 },
+	{ 60, 655 }, { 55, 600 }, { 50, 545 }, { 45, 485 },
+	{ 40, 440 }, { 35, 375 }, { 30, 310 }, { 25, 250 },
+	{ 20, 185 },
+};
+
+static unsigned int t3a00_gain(struct t3a00 *t)
+{
+	return (t3a00_read(t, T3A00_RF + 0xd1) & 0x3f) << 6 |
+	       ((t3a00_read(t, T3A00_VTB + 0x06) >> 4) & 0x3f);
+}
+
+static unsigned int t3900_gain(struct t3a00 *t)
+{
+	return ((t3a00_read(t, T3A00_RF + 0xd4) >> 5) & 0x3ff) * 117302 / 100000;
+}
+
 static s32 t3a00_rssi(struct t3a00 *t)
 {
-	static const u16 adc[][2] = {
-		{ 100, 4060 }, { 90, 3470 }, { 80, 3000 }, { 70, 2630 },
-		{ 60, 2120 }, { 50, 1610 }, { 40, 1220 }, { 30, 770 },
-		{ 20, 370 }, { 10, 16 },
-	};
-	unsigned int val, i;
-
-	val = (t3a00_read(t, T3A00_RF + 0xd1) & 0x3f) << 6 |
-	      ((t3a00_read(t, T3A00_VTB + 0x06) >> 4) & 0x3f);
+	const u16 (*adc)[2] = t->chip->rssi;
+	unsigned int val = t->chip->gain(t), i;
 
 	if (val >= adc[0][1])
 		return -adc[0][0];
 
-	for (i = 1; i < ARRAY_SIZE(adc); i++) {
-		unsigned int step = (adc[i - 1][1] - adc[i][1]) / 10;
+	for (i = 1; i < t->chip->num_rssi; i++) {
+		unsigned int step = (adc[i - 1][1] - adc[i][1]) /
+				    (adc[i - 1][0] - adc[i][0]);
 
 		if (val >= adc[i][1])
 			return -(s32)(adc[i][0] + (val - adc[i][1]) / max(step, 1U));
 	}
 
-	return -adc[ARRAY_SIZE(adc) - 1][0];
+	return -adc[t->chip->num_rssi - 1][0];
 }
 
 static void t3a00_signal(struct t3a00 *t, struct fc8080_signal *sig)
@@ -893,7 +1186,7 @@ static void t3a00_signal(struct t3a00 *t, struct fc8080_signal *sig)
 			     0x14c * 188 * 8);
 
 	sig->rssi = t3a00_rssi(t);
-	sig->level = t3a00_ant_level(sig->pcber);
+	sig->level = t3a00_ant_level(t, sig->pcber);
 	sig->dropped = t->dropped;
 }
 
@@ -1064,6 +1357,10 @@ static int t3a00_probe(struct spi_device *spi)
 	if (!t)
 		return -ENOMEM;
 
+	t->chip = spi_get_device_match_data(spi);
+	if (!t->chip)
+		return -ENODEV;
+
 	t->dev = dev;
 	t->spi = spi;
 	mutex_init(&t->lock);
@@ -1140,14 +1437,62 @@ static void t3a00_remove(struct spi_device *spi)
 	kfifo_free(&t->fifo);
 }
 
+static const struct t3a00_chip t3a00_chip = {
+	.rf_base = t3a00_rf_base,
+	.rf_regs = ARRAY_SIZE(t3a00_rf_base),
+	.rf_diff_reg = t3a00_rf_diff_reg,
+	.rf_diffs = ARRAY_SIZE(t3a00_rf_diff_reg),
+	.channels = t3a00_channels,
+	.init = t3a00_init_regs,
+	.num_init = ARRAY_SIZE(t3a00_init_regs),
+	.gen10 = 0x0422,
+	.reset_ms = 10,
+	.fic_reg = T3A00_VTB + 0x0f,
+	.fic_ready = BIT(1),
+	.rssi = t3a00_rssi_table,
+	.num_rssi = ARRAY_SIZE(t3a00_rssi_table),
+	.good_pcber = 180,
+	.setup = t3a00_setup,
+	.set_channel = t3a00_set_channel,
+	.rf_settings = t3a00_rf_settings,
+	.sync = t3a00_sync,
+	.halt = t3a00_halt,
+	.gain = t3a00_gain,
+};
+
+static const struct t3a00_chip t3900_chip = {
+	.rf_base = t3900_rf_base,
+	.rf_regs = ARRAY_SIZE(t3900_rf_base),
+	.rf_diff_reg = t3900_rf_diff_reg,
+	.rf_diffs = ARRAY_SIZE(t3900_rf_diff_reg),
+	.channels = t3900_channels,
+	.init = t3900_init_regs,
+	.num_init = ARRAY_SIZE(t3900_init_regs),
+	.reset_ms = 100,
+	.fic_reg = T3A00_VTB + 0x00,
+	.fic_ready = BIT(14),
+	.deint_burst = true,
+	.rssi = t3900_rssi_table,
+	.num_rssi = ARRAY_SIZE(t3900_rssi_table),
+	.good_pcber = 250,
+	.setup = t3900_setup,
+	.set_channel = t3900_set_channel,
+	.rf_settings = t3900_rf_settings,
+	.sync = t3900_sync,
+	.halt = t3900_halt,
+	.gain = t3900_gain,
+};
+
 static const struct of_device_id t3a00_of_match[] = {
-	{ .compatible = "inc,t3a00" },
+	{ .compatible = "inc,t3a00", .data = &t3a00_chip },
+	{ .compatible = "inc,t3900", .data = &t3900_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, t3a00_of_match);
 
 static const struct spi_device_id t3a00_spi_ids[] = {
-	{ "t3a00" },
+	{ "t3a00", (kernel_ulong_t)&t3a00_chip },
+	{ "t3900", (kernel_ulong_t)&t3900_chip },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, t3a00_spi_ids);
@@ -1163,5 +1508,5 @@ static struct spi_driver t3a00_driver = {
 };
 module_spi_driver(t3a00_driver);
 
-MODULE_DESCRIPTION("INC T3A00 T-DMB receiver");
+MODULE_DESCRIPTION("INC T3A00 and T3900 T-DMB receivers");
 MODULE_LICENSE("GPL");
