@@ -5,7 +5,8 @@
  * The TC370 senses up to four keys and drives their backlight. It raises
  * its interrupt line on a key change; register 0 then holds the key, 1 to
  * 4, and bit 3 set when the key is released. Writing a command to the same
- * register turns the backlight on or off.
+ * register turns the backlight on or off, or the glove mode, a higher
+ * sensitivity, on or off.
  *
  * Based on Pantech's cr_tk_300k driver for the VEGA Iron 2, which also stops
  * taking the keys while the screen is off.
@@ -31,6 +32,8 @@
 
 #define TC370_CMD_LED_ON	0x10
 #define TC370_CMD_LED_OFF	0x20
+#define TC370_CMD_GLOVE_ON	0x30
+#define TC370_CMD_GLOVE_OFF	0x40
 
 #define TC370_MAX_KEYS		4
 
@@ -43,6 +46,7 @@ struct tc370 {
 	unsigned int num_keys;
 	struct drm_panel_follower panel_follower;
 	bool screen_off;
+	bool glove;
 };
 
 static irqreturn_t tc370_irq(int irq, void *data)
@@ -77,6 +81,45 @@ static int tc370_led_set(struct led_classdev *led, enum led_brightness value)
 					 value ? TC370_CMD_LED_ON :
 						 TC370_CMD_LED_OFF);
 }
+
+/* Kept by the controller, which stays on with the screen off */
+static ssize_t glove_mode_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct tc370 *tc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", tc->glove);
+}
+
+static ssize_t glove_mode_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t len)
+{
+	struct tc370 *tc = dev_get_drvdata(dev);
+	bool glove;
+	int ret;
+
+	ret = kstrtobool(buf, &glove);
+	if (ret)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(tc->client, TC370_REG_KEY,
+					glove ? TC370_CMD_GLOVE_ON :
+						TC370_CMD_GLOVE_OFF);
+	if (ret)
+		return ret;
+
+	tc->glove = glove;
+
+	return len;
+}
+static DEVICE_ATTR_RW(glove_mode);
+
+static struct attribute *tc370_attrs[] = {
+	&dev_attr_glove_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(tc370);
 
 static int tc370_power_on(struct tc370 *tc)
 {
@@ -267,6 +310,7 @@ static struct i2c_driver tc370_driver = {
 	.driver = {
 		.name = "coreriver-tc370",
 		.of_match_table = tc370_of_match,
+		.dev_groups = tc370_groups,
 		.pm = pm_sleep_ptr(&tc370_pm_ops),
 	},
 	.probe = tc370_probe,
