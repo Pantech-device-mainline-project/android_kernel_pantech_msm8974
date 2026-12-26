@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA LTE-A (EF56), as msm8974-ef56s.dtsi of the vendor kernel
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/power/summit,smb347-charger.h>
+
+#include "qcom-msm8974-v2.0.dtsi"
+#include "qcom-msm8974-pantech-common.dtsi"
+
+/ {
+	/* The aboot picks the DTB by these and by the board id of the variant */
+	qcom,msm-id = <126 0x20000>, <185 0x20000>, <186 0x20000>;
+
+	/* The vendor gpio_switch node of the Hall sensor of the cover */
+	switches {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&switches_default>;
+		pinctrl-names = "default";
+
+		event-cover {
+			label = "Smart cover";
+			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <10>;
+			wakeup-source;
+		};
+	};
+
+	/* The negative supply of the LCD, vendor lcd_vcin_ext_reg */
+	vreg_panel_vcin: regulator-panel-vcin {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vcin";
+		gpio = <&tlmm 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_panel_vci>;
+		startup-delay-us = <3000>;
+		regulator-boot-on;
+		pinctrl-0 = <&panel_vcin_default>;
+		pinctrl-names = "default";
+	};
+
+	/* Touch DVDD switch, vendor GPIO_TOUCH_DVDD */
+	vreg_touch_dvdd: regulator-touch-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-dvdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		pinctrl-0 = <&touch_dvdd_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&blsp1_i2c2 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Atmel mXT540S, which also senses the keys printed below the screen */
+	touchscreen@4a {
+		compatible = "atmel,maxtouch";
+		reg = <0x4a>;
+
+		interrupts-extended = <&tlmm 61 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+		vdda-supply = <&pm8941_l10>;
+		vdd-supply = <&vreg_touch_dvdd>;
+
+		pinctrl-0 = <&touch_default>;
+		pinctrl-names = "default";
+
+		/* The vendor PAN_*_TOUCH_KEY areas, around their centers */
+		touch-overlay {
+			segment-screen {
+				label = "Screen";
+				x-origin = <0>;
+				x-size = <1080>;
+				y-origin = <0>;
+				y-size = <1920>;
+			};
+
+			segment-menu {
+				label = "Menu";
+				x-origin = <125>;
+				x-size = <181>;
+				y-origin = <1990>;
+				y-size = <101>;
+				linux,code = <KEY_MENU>;
+			};
+
+			segment-home {
+				label = "Home";
+				x-origin = <400>;
+				x-size = <281>;
+				y-origin = <1990>;
+				y-size = <101>;
+				linux,code = <KEY_HOMEPAGE>;
+			};
+
+			segment-back {
+				label = "Back";
+				x-origin = <780>;
+				x-size = <191>;
+				y-origin = <1990>;
+				y-size = <101>;
+				linux,code = <KEY_BACK>;
+			};
+		};
+	};
+};
+
+&blsp2_i2c5 {
+	status = "okay";
+
+	/*
+	 * It has no interrupt line: the PMIC tells VBUS, the USB controller the
+	 * kind of port. It also boosts VBUS for USB host mode.
+	 */
+	charger: charger@2d {
+		compatible = "summit,smb349";
+		reg = <0x2d>;
+		monitored-battery = <&battery>;
+		io-channels = <&battery_therm>;
+		io-channel-names = "battery-temp";
+		summit,enable-usb-charging;
+		summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
+		summit,disable-apsd;
+		/* 10 W from a charger, the vendor kernel stops at 9 W */
+		summit,usb-current-limit-microamp = <2000000>;
+		summit,aicl-threshold-microvolt = <4250000>;
+		/* with a cold or warm battery */
+		summit,charge-current-compensation-microamp = <1000000>;
+
+		usb_otg_vbus: usb-vbus {
+			regulator-name = "usb_otg_vbus";
+			regulator-min-microamp = <750000>;
+			regulator-max-microamp = <750000>;
+		};
+	};
+};
+
+&gpio_keys {
+	/delete-node/ key-home;
+
+	key-camera {
+		label = "Camera";
+		gpios = <&pm8941_gpios 3 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_CAMERA>;
+		wakeup-source;
+		debounce-interval = <15>;
+	};
+
+	key-camera-focus {
+		label = "Camera Focus";
+		gpios = <&pm8941_gpios 4 GPIO_ACTIVE_LOW>;
+		linux,code = <KEY_CAMERA_FOCUS>;
+		wakeup-source;
+		debounce-interval = <15>;
+	};
+};
+
+&gpio_keys_default {
+	pull-up-pins {
+		pins = "gpio2", "gpio3", "gpio4", "gpio5", "gpio6";
+	};
+};
+
+/* The touch AVDD, 2.8 V as the vendor kernel sets it */
+&pm8941_l10 {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&tlmm {
+	panel_vcin_default: panel-vcin-default-state {
+		pins = "gpio8";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	switches_default: switches-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	touch_default: touch-default-state {
+		int-pins {
+			pins = "gpio61";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		reset-pins {
+			pins = "gpio60";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	touch_dvdd_default: touch-dvdd-default-state {
+		pins = "gpio94";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&usb3 {
+	qcom,hsphy-init = <0x00e195a4>;
+	extcon = <&usb_id>, <&usb_id>;
+	vbus-supply = <&usb_otg_vbus>;
+};
+
+/* VBUS from the USB charging path of the PMIC, whose charger is unused */
+&usb_id {
+	interrupts = <0x0 0x9 0 IRQ_TYPE_EDGE_BOTH>,
+		     <0x0 0x13 1 IRQ_TYPE_EDGE_BOTH>;
+	interrupt-names = "usb_id", "usb_vbus";
+};
+
+#include "qcom-msm8974-pantech-battery.dtsi"
+#include "qcom-msm8974-pantech-r63311-panel.dtsi"
+
+/* The vendor OEM_BATTERY_STD_RCOMP of the EF56 */
+&fuel_gauge {
+	maxim,rcomp = /bits/ 8 <0x63>;
+};
+
+&mdss_dsi0_phy {
+	/* qcom,mdss-dsi-t-clk-pre and -post */
+	pantech,dsi-clk-pre-post = /bits/ 8 <0x36 0x1e>;
+};
+
+/* The panel of the EF60, with one more supply */
+&panel {
+	compatible = "pantech,ef60-r63311";
+	vci-supply = <&vreg_panel_vcin>;
+};
+
+&vreg_panel_vci {
+	startup-delay-us = <5000>;
+};

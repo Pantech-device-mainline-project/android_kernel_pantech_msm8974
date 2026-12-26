@@ -11,43 +11,11 @@
  */
 
 #include <dt-bindings/gpio/gpio.h>
-#include <dt-bindings/iio/qcom,spmi-vadc.h>
 #include <dt-bindings/power/summit,smb347-charger.h>
 
+#include "qcom-msm8974-pantech-battery.dtsi"
+
 / {
-	battery: battery {
-		compatible = "simple-battery";
-		voltage-max-design-microvolt = <4350000>;
-		constant-charge-voltage-max-microvolt = <4340000>;
-		constant-charge-current-max-microamp = <2000000>;
-		precharge-current-microamp = <250000>;
-		charge-term-current-microamp = <50000>;
-		operating-range-celsius = <(-8) 58>;
-		alert-celsius = <2 48>;
-	};
-
-	/* the thermistor of the battery, in mV of its 1.8 V supply */
-	battery_therm: battery-therm {
-		compatible = "generic-adc-thermal";
-		#thermal-sensor-cells = <0>;
-		#io-channel-cells = <0>;
-		io-channels = <&pm8941_vadc VADC_LR_MUX1_BAT_THERM>;
-		io-channel-names = "sensor-channel";
-		temperature-lookup-table =
-			<(-30000) 1639>, <(-25000) 1598>, <(-20000) 1551>, <(-15000) 1496>,
-			<(-10000) 1433>, <(-5000) 1365>, <0 1290>, <5000 1211>,
-			<10000 1129>, <15000 1046>, <20000 963>, <25000 882>,
-			<30000 804>, <35000 730>, <40000 661>, <45000 598>,
-			<50000 541>, <55000 489>, <60000 442>, <65000 401>,
-			<70000 364>, <75000 332>, <80000 303>;
-	};
-
-	thermal-zones {
-		battery-thermal {
-			thermal-sensors = <&battery_therm>;
-		};
-	};
-
 	i2c-charger {
 		compatible = "i2c-gpio";
 		sda-gpios = <&tlmm 83 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
@@ -82,25 +50,9 @@
 	};
 };
 
-&blsp1_i2c5 {
-	status = "okay";
-
-	fuel_gauge: fuel-gauge@36 {
-		compatible = "maxim,max17058";
-		reg = <0x36>;
-		maxim,double-soc;
-		monitored-battery = <&battery>;
-		power-supplies = <&charger>;
-		io-channels = <&battery_therm>;
-		io-channel-names = "temp";
-	};
-};
-
-&pm8941_vadc {
-	channel@30 {
-		qcom,ratiometric;
-		qcom,hw-settle-time = <200>;
-	};
+&battery {
+	precharge-current-microamp = <250000>;
+	charge-term-current-microamp = <50000>;
 };
 
 &usb3 {

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA LTE-A of SK Telecom (IM-A880S, EF56S)
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974-pantech-ef56.dtsi"
+
+/ {
+	model = "Pantech VEGA LTE-A (IM-A880S)";
+	compatible = "pantech,ef56s", "pantech,ef56", "qcom,msm8974";
+
+	/* TP2.0, as the vendor kernel */
+	qcom,board-id = <566 0>;
+};
