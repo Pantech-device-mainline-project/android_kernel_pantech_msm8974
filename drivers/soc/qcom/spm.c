@@ -207,6 +207,24 @@ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
 		0x0F },
 	.start_index[PM_SLEEP_MODE_STBY] = 0,
 	.start_index[PM_SLEEP_MODE_SPC] = 3,
+	.start_index[PM_SLEEP_MODE_PC] = 3,
+};
+
+/*
+ * 8974 before the Pro: the core that goes down with the L2 cache takes a
+ * power collapse sequence of its own, as the vendor kernel does.
+ */
+static const struct spm_reg_data spm_reg_8974_v2_cpu = {
+	.reg_offset = spm_reg_offset_v2_1,
+	.spm_cfg = 0x1,
+	.spm_dly = 0x3C102800,
+	.seq = { 0x03, 0x0B, 0x0F, 0x00, 0x20, 0x80, 0x10, 0xE8, 0x5B, 0x03,
+		0x3B, 0xE8, 0x5B, 0x82, 0x10, 0x0B, 0x30, 0x06, 0x26, 0x30,
+		0x0F, 0x00, 0x20, 0x80, 0x10, 0xE8, 0x5B, 0x07, 0x3B, 0xE8,
+		0x5B, 0x82, 0x10, 0x0B, 0x30, 0x06, 0x26, 0x30, 0x0F },
+	.start_index[PM_SLEEP_MODE_STBY] = 0,
+	.start_index[PM_SLEEP_MODE_SPC] = 3,
+	.start_index[PM_SLEEP_MODE_PC] = 21,
 };
 
 static const u16 spm_reg_offset_v2_1_l2[SPM_REG_NR] = {
@@ -533,6 +551,8 @@ static const struct of_device_id spm_match_table[] = {
 	  .data = &spm_reg_8916_cpu },
 	{ .compatible = "qcom,msm8939-saw2-v3.0-cpu",
 	  .data = &spm_reg_8939_cpu },
+	{ .compatible = "qcom,msm8974-v2-saw2-v2.1-cpu",
+	  .data = &spm_reg_8974_v2_cpu },
 	{ .compatible = "qcom,msm8974-saw2-v2.1-cpu",
 	  .data = &spm_reg_8974_8084_cpu },
 	{ .compatible = "qcom,msm8974-saw2-v2.1-l2",
