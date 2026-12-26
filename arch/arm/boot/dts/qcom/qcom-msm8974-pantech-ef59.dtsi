@@ -14,7 +14,7 @@
 	/* The aboot picks the DTB by these and by the board id of the variant */
 	qcom,msm-id = <126 0x20002>, <185 0x20002>, <186 0x20002>;
 
-	/* The vendor gpio_switch nodes: the Hall sensor of the cover and the pen slot */
+	/* The vendor gpio_switch node of the Hall sensor of the cover */
 	switches {
 		compatible = "gpio-keys";
 
@@ -29,14 +29,17 @@
 			debounce-interval = <10>;
 			wakeup-source;
 		};
+	};
 
-		event-pen {
-			label = "Pen";
-			gpios = <&tlmm 79 GPIO_ACTIVE_HIGH>;
-			linux,input-type = <EV_SW>;
-			linux,code = <SW_PEN_INSERTED>;
-			debounce-interval = <10>;
-		};
+	/* The other vendor gpio_switch node, the slot of the pen */
+	vpen-detect {
+		compatible = "pantech,vpen-detect";
+		gpios = <&tlmm 79 GPIO_ACTIVE_HIGH>;
+		debounce-interval = <10>;
+		wakeup-source;
+
+		pinctrl-0 = <&vpen_default>;
+		pinctrl-names = "default";
 	};
 
 	/* Touch DVDD switch, vendor GPIO_TOUCH_DVDD */
@@ -99,7 +102,14 @@
 	};
 
 	switches_default: switches-default-state {
-		pins = "gpio9", "gpio79";
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	vpen_default: vpen-default-state {
+		pins = "gpio79";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
