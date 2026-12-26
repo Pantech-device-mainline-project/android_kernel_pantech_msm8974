@@ -26,6 +26,10 @@ static int mdp5_hw_init(struct msm_kms *kms)
 	struct device *dev = &mdp5_kms->pdev->dev;
 	unsigned long flags;
 
+	/* mdp5_splash_end() does it */
+	if (mdp5_kms->splash)
+		return 0;
+
 	pm_runtime_get_sync(dev);
 
 	/* Magic unknown register writes:
@@ -194,6 +198,78 @@ static void mdp5_core_clk_update(struct mdp5_kms *mdp5_kms)
 	mdp5_kms->core_clk_cur = rate;
 }
 
+static int mdp5_disable(struct mdp5_kms *mdp5_kms);
+static int mdp5_enable(struct mdp5_kms *mdp5_kms);
+
+static void mdp5_stop_intfs(struct mdp5_kms *mdp5_kms)
+{
+	const struct mdp5_cfg_hw *hw = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	int i;
+
+	for (i = 0; i < MDP5_INTF_NUM_MAX; i++) {
+		if (mdp5_cfg_intf_is_virtual(hw->intf.connect[i]) ||
+		    !hw->intf.base[i])
+			continue;
+		mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(i), 0);
+		mdp5_write(mdp5_kms, REG_MDP5_INTF_FRAME_LINE_COUNT_EN(i), 0x3);
+	}
+	/* they stop at the end of the frame */
+	msleep(20);
+}
+
+/*
+ * Keep the boot loader's picture up to the first commit: hold the clocks and
+ * the MDSS, which the runtime PM of the probe would turn off.
+ */
+static int mdp5_splash_begin(struct mdp5_kms *mdp5_kms)
+{
+	struct device *dev = &mdp5_kms->pdev->dev;
+	int ret;
+
+	if (!of_property_present(dev->of_node, "memory-region"))
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev->parent);
+	if (ret)
+		return ret;
+	mdp5_enable(mdp5_kms);
+	mdp5_kms->splash = true;
+
+	return 0;
+}
+
+static void mdp5_splash_put(struct mdp5_kms *mdp5_kms)
+{
+	mdp5_kms->splash = false;
+	mdp5_disable(mdp5_kms);
+	pm_runtime_put(mdp5_kms->pdev->dev.parent);
+}
+
+/* The first commit: stop the boot loader's video and drop its set-up */
+static void mdp5_splash_end(struct mdp5_kms *mdp5_kms)
+{
+	const struct mdp5_cfg_hw *hw = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	int i, j;
+
+	mdp5_stop_intfs(mdp5_kms);
+	for (i = 0; i < ARRAY_SIZE(mdp5_kms->base.base.dsi); i++)
+		if (mdp5_kms->base.base.dsi[i])
+			msm_dsi_splash_end(mdp5_kms->base.base.dsi[i]);
+
+	for (i = 0; i < hw->ctl.count; i++)
+		for (j = 0; j < hw->lm.count; j++)
+			mdp5_write(mdp5_kms, REG_MDP5_CTL_LAYER_REG(i, j), 0);
+	if (mdp5_kms->smp) {
+		for (i = 0; i < DIV_ROUND_UP(hw->smp.mmb_count, 3); i++) {
+			mdp5_write(mdp5_kms, REG_MDP5_SMP_ALLOC_W_REG(i), 0);
+			mdp5_write(mdp5_kms, REG_MDP5_SMP_ALLOC_R_REG(i), 0);
+		}
+	}
+
+	mdp5_splash_put(mdp5_kms);
+	mdp5_hw_init(&mdp5_kms->base.base);
+}
+
 static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *state)
 {
 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
@@ -201,6 +277,9 @@ static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *s
 	struct drm_crtc_state *crtc_state;
 	struct drm_crtc *crtc;
 	int i;
+
+	if (mdp5_kms->splash)
+		mdp5_splash_end(mdp5_kms);
 
 	/* before the new planes are flushed: enough for the old ones too */
 	if (mdp5_kms->core_clk_max) {
@@ -613,10 +692,9 @@ static int mdp5_kms_init(struct drm_device *dev)
 	struct msm_drm_private *priv = dev->dev_private;
 	struct platform_device *pdev;
 	struct mdp5_kms *mdp5_kms;
-	struct mdp5_cfg *config;
 	struct msm_kms *kms = priv->kms;
 	struct drm_gpuvm *vm;
-	int i, ret;
+	int ret;
 
 	ret = mdp5_init(to_platform_device(dev->dev), dev);
 	if (ret)
@@ -632,22 +710,13 @@ static int mdp5_kms_init(struct drm_device *dev)
 		return ret;
 	}
 
-	config = mdp5_cfg_get_config(mdp5_kms->cfg);
-
 	/* make sure things are off before attaching iommu (bootloader could
 	 * have left things on, in which case we'll start getting faults if
 	 * we don't disable):
 	 */
 	pm_runtime_get_sync(&pdev->dev);
-	for (i = 0; i < MDP5_INTF_NUM_MAX; i++) {
-		if (mdp5_cfg_intf_is_virtual(config->hw->intf.connect[i]) ||
-		    !config->hw->intf.base[i])
-			continue;
-		mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(i), 0);
-
-		mdp5_write(mdp5_kms, REG_MDP5_INTF_FRAME_LINE_COUNT_EN(i), 0x3);
-	}
-	mdelay(16);
+	if (!mdp5_kms->splash)
+		mdp5_stop_intfs(mdp5_kms);
 
 	vm = msm_kms_init_vm(mdp5_kms->dev, pdev->dev.parent);
 	if (IS_ERR(vm)) {
@@ -974,7 +1043,15 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 
 	mdp5_kms->base.base.irq = irq;
 
-	return msm_drv_probe(&pdev->dev, mdp5_kms_init, &mdp5_kms->base.base);
+	ret = mdp5_splash_begin(mdp5_kms);
+	if (ret)
+		return ret;
+
+	ret = msm_drv_probe(&pdev->dev, mdp5_kms_init, &mdp5_kms->base.base);
+	if (ret && mdp5_kms->splash)
+		mdp5_splash_put(mdp5_kms);
+
+	return ret;
 }
 
 static void mdp5_dev_remove(struct platform_device *pdev)

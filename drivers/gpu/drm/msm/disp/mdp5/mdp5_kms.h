@@ -58,6 +58,9 @@ struct mdp5_kms {
 	struct clk *tbu_rt_clk;
 	struct clk *vsync_clk;
 
+	/* the boot loader's picture is on, up to the first commit */
+	bool splash;
+
 	/*
 	 * With an OPP table the core clock runs at the lowest rate of the
 	 * table that is enough for the planes, and the voltage corner with
