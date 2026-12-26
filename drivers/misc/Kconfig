@@ -264,12 +264,13 @@ config FC8080
 	  be called fc8080.
 
 config T3A00
-	tristate "INC T3A00 T-DMB receiver"
+	tristate "INC T3A00 and T3900 T-DMB receivers"
 	depends on SPI
 	select CRC_ITU_T
 	help
-	  The T-DMB receiver INC T3A00 on SPI, as /dev/tdmb with the interface
-	  of the FC8080, as found in the Pantech VEGA Secret Note.
+	  The T-DMB receivers INC T3A00 and T3900 on SPI, as /dev/tdmb with the
+	  interface of the FC8080, as found in the Pantech VEGA Secret Note and
+	  VEGA LTE-A.
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called t3a00.
