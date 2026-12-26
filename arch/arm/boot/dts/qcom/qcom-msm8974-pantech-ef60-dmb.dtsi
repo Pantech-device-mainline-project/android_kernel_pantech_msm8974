@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The T-DMB receiver of the Pantech VEGA Secret Up (EF60): a RAONTECH MTV319
+ * on BLSP1 QUP1 SPI, as in msm8974-dmb-spi-v2.dtsi and tdmb_modeldef.h of
+ * the vendor kernel.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&blsp1_spi1 {
+	status = "okay";
+
+	tdmb@0 {
+		compatible = "raontech,mtv319";
+		reg = <0>;
+		spi-max-frequency = <5400000>;
+		interrupts-extended = <&tlmm 92 IRQ_TYPE_EDGE_FALLING>;
+		clocks = <&rpmcc RPM_SMD_CXO_A1>;
+		clock-names = "xo";
+		enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>;
+		power-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&mtv319_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	mtv319_default: mtv319-default-state {
+		power-pins {
+			pins = "gpio58", "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		irq-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
