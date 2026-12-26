@@ -65,6 +65,8 @@ static struct qcom_system_sleep qcom_system = {
 	.lock = __RAW_SPIN_LOCK_UNLOCKED(qcom_system.lock),
 };
 
+static DEFINE_PER_CPU(struct spm_driver_data *, qcom_cpu_spm);
+
 /* Lock 7 of the TCSR mutexes, taken with 128 + cpu as the vendor kernel does */
 #define QCOM_PC_HANDOFF_LOCK	(7 * 0x80)
 #define QCOM_PC_HANDOFF_ID(cpu)	(128 + (cpu))
@@ -86,13 +88,15 @@ static int qcom_pm_collapse_system(unsigned long cpu)
 	}
 
 	/*
-	 * The secure world looks at the other CPUs itself before it takes
-	 * the L2 cache down, under this lock, which it releases.
+	 * The secure world of the Pro looks at the other CPUs itself before it
+	 * takes the L2 cache down, under this lock, which it releases.
 	 */
-	do {
+	while (sys->handoff_lock) {
 		writel_relaxed(id, sys->handoff_lock);
 		smp_mb();
-	} while (readl_relaxed(sys->handoff_lock) != id);
+		if (readl_relaxed(sys->handoff_lock) == id)
+			break;
+	}
 	raw_spin_unlock(&sys->lock);
 
 	if (flags == QCOM_SCM_CPU_PWR_DOWN_L2_OFF)
@@ -101,7 +105,7 @@ static int qcom_pm_collapse_system(unsigned long cpu)
 	qcom_scm_cpu_power_down(flags);
 
 	/* Not powered down: there was an interrupt pending */
-	if (readl_relaxed(sys->handoff_lock) == id)
+	if (sys->handoff_lock && readl_relaxed(sys->handoff_lock) == id)
 		writel_relaxed(0, sys->handoff_lock);
 
 	return -1;
@@ -113,7 +117,8 @@ static int qcom_cpu_system_pc(struct spm_driver_data *drv)
 	unsigned int cpu = smp_processor_id();
 	int ret;
 
-	spm_set_low_power_mode(drv, PM_SLEEP_MODE_SPC);
+	/* With its part of the handshake with the RPM */
+	spm_set_low_power_mode(drv, PM_SLEEP_MODE_PC);
 	ret = cpu_suspend(cpu, qcom_pm_collapse_system);
 	spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
 
@@ -141,11 +146,12 @@ static int qcom_pm_collapse(unsigned long int unused)
 	return -1;
 }
 
-static int qcom_cpu_spc(struct spm_driver_data *drv)
+static int qcom_cpu_collapse(struct spm_driver_data *drv,
+			     enum pm_sleep_mode mode)
 {
 	int ret;
 
-	spm_set_low_power_mode(drv, PM_SLEEP_MODE_SPC);
+	spm_set_low_power_mode(drv, mode);
 	ret = cpu_suspend(0, qcom_pm_collapse);
 	/*
 	 * ARM common code executes WFI without calling into our driver and
@@ -158,7 +164,10 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
 	return ret;
 }
 
-static DEFINE_PER_CPU(struct spm_driver_data *, qcom_cpu_spm);
+static int qcom_cpu_spc(struct spm_driver_data *drv)
+{
+	return qcom_cpu_collapse(drv, PM_SLEEP_MODE_SPC);
+}
 
 /*
  * An offline core is power collapsed rather than left in WFI, as the vendor
@@ -168,7 +177,8 @@ static DEFINE_PER_CPU(struct spm_driver_data *, qcom_cpu_spm);
  */
 static void qcom_spm_die_wait(void)
 {
-	qcom_cpu_spc(__this_cpu_read(qcom_cpu_spm));
+	qcom_cpu_collapse(__this_cpu_read(qcom_cpu_spm),
+			  qcom_system.dev ? PM_SLEEP_MODE_PC : PM_SLEEP_MODE_SPC);
 }
 
 static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
@@ -270,7 +280,7 @@ static int qcom_system_sleep_init(struct device *dev)
 	struct device_node *cpu_node, *l2_node, *saw_node, *lock_node;
 	struct platform_device *saw_pdev;
 	struct spm_driver_data *l2_spm;
-	void __iomem *locks;
+	void __iomem *locks = NULL;
 	int ret;
 
 	cpu_node = of_cpu_device_node_get(cpumask_first(cpu_possible_mask));
@@ -296,13 +306,19 @@ static int qcom_system_sleep_init(struct device *dev)
 		return -EPROBE_DEFER;
 	}
 
-	lock_node = of_find_compatible_node(NULL, NULL, "qcom,tcsr-mutex");
-	locks = lock_node ? of_iomap(lock_node, 0) : NULL;
-	of_node_put(lock_node);
-	if (!locks) {
-		of_node_put(saw_node);
-		return -ENODEV;
+	/* The secure world before the Pro knows of no handoff lock */
+	lock_node = of_find_compatible_node(NULL, NULL,
+					    "qcom,msm8974-v2-saw2-v2.1-cpu");
+	if (!lock_node) {
+		lock_node = of_find_compatible_node(NULL, NULL, "qcom,tcsr-mutex");
+		locks = lock_node ? of_iomap(lock_node, 0) : NULL;
+		if (!locks) {
+			of_node_put(lock_node);
+			of_node_put(saw_node);
+			return -ENODEV;
+		}
 	}
+	of_node_put(lock_node);
 
 	/* The node of the SAW, for its power domain only */
 	dev->of_node = saw_node;
@@ -312,7 +328,8 @@ static int qcom_system_sleep_init(struct device *dev)
 		dev->of_node = NULL;
 		dev_clear_of_node_reused(dev);
 		of_node_put(saw_node);
-		iounmap(locks);
+		if (locks)
+			iounmap(locks);
 		return ret ? : -ENODEV;
 	}
 
@@ -320,7 +337,7 @@ static int qcom_system_sleep_init(struct device *dev)
 	dev_pm_syscore_device(dev, true);
 
 	sys->l2_spm = l2_spm;
-	sys->handoff_lock = locks + QCOM_PC_HANDOFF_LOCK;
+	sys->handoff_lock = locks ? locks + QCOM_PC_HANDOFF_LOCK : NULL;
 	sys->dev = dev;
 
 	return 0;
