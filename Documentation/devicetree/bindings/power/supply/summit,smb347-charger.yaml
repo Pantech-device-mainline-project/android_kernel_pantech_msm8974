@@ -25,6 +25,16 @@ properties:
 
   monitored-battery: true
 
+  io-channels:
+    maxItems: 1
+    description:
+      Temperature of the battery, for boards that do not have its thermistor
+      on the charger. The driver then keeps to the operating range of the
+      battery, and outside of its alert range to the compensated current.
+
+  io-channel-names:
+    const: battery-temp
+
   summit,enable-usb-charging:
     type: boolean
     description: Enable charging through USB.
