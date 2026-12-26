@@ -213,6 +213,16 @@ config INPUT_PM8941_PWRKEY
 	  To compile this driver as a module, choose M here: the module
 	  will be called pm8941-pwrkey.
 
+config INPUT_PANTECH_VPEN_DETECT
+	tristate "Pantech V pen slot"
+	depends on GPIOLIB || COMPILE_TEST
+	help
+	  Say Y here to tell userspace when the V pen of the Pantech
+	  VEGA Secret Note phones goes in or out of its slot.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called vpen-detect.
+
 config INPUT_PM8XXX_VIBRATOR
 	tristate "Qualcomm PM8XXX vibrator support"
 	depends on MFD_PM8XXX || MFD_SPMI_PMIC
