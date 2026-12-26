@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * The camera on the back of the Pantech VEGA Secret Note (EF59) and VEGA
- * Secret Up (EF60): an IMX135 with its actuator and a ROHM EEPROM, as in
- * msm8974-camera-sensor-ef60.dtsi of the vendor kernel, which both take. The MCLK is gone from the
- * GPIO lists, as on the shared CCI, and the indices into those moved down.
+ * The camera on the back of the Pantech VEGA LTE-A (EF56), VEGA Secret Note
+ * (EF59) and VEGA Secret Up (EF60): an IMX135 with its actuator and a ROHM
+ * EEPROM, as in msm8974-camera-sensor-ef60.dtsi of the vendor kernel, which
+ * they all take. The MCLK is gone from the GPIO lists, as on the shared CCI,
+ * and the indices into those moved down.
  */
 
 #include "qcom-msm8974-pantech-camera.dtsi"
