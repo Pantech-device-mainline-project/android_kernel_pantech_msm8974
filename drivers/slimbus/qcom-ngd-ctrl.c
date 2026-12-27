@@ -690,9 +690,12 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 		return ret;
 	}
 
+	/* Kept while the bus sleeps, a task being killed gets no CMA memory */
 	size = QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN;
-	ctrl->rx_base = dma_alloc_coherent(dev, size, &ctrl->rx_phys_base,
-					   GFP_KERNEL);
+	if (!ctrl->rx_base)
+		ctrl->rx_base = dmam_alloc_coherent(dev, size,
+						    &ctrl->rx_phys_base,
+						    GFP_KERNEL);
 	if (!ctrl->rx_base) {
 		ret = -ENOMEM;
 		goto rel_rx;
@@ -701,15 +704,12 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	ret = qcom_slim_ngd_post_rx_msgq(ctrl);
 	if (ret) {
 		dev_err(dev, "post_rx_msgq() failed 0x%x\n", ret);
-		goto rx_post_err;
+		dmaengine_terminate_sync(ctrl->dma_rx_channel);
+		goto rel_rx;
 	}
 
 	return 0;
 
-rx_post_err:
-	dmaengine_terminate_sync(ctrl->dma_rx_channel);
-	dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
-	ctrl->rx_base = NULL;
 rel_rx:
 	dma_release_channel(ctrl->dma_rx_channel);
 	ctrl->dma_rx_channel = NULL;
@@ -732,8 +732,10 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	}
 
 	size = ((QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN);
-	ctrl->tx_base = dma_alloc_coherent(dev, size, &ctrl->tx_phys_base,
-					   GFP_KERNEL);
+	if (!ctrl->tx_base)
+		ctrl->tx_base = dmam_alloc_coherent(dev, size,
+						    &ctrl->tx_phys_base,
+						    GFP_KERNEL);
 	if (!ctrl->tx_base) {
 		ret = -EINVAL;
 		goto rel_tx;
@@ -766,10 +768,6 @@ static int qcom_slim_ngd_init_dma(struct qcom_slim_ngd_ctrl *ctrl)
 		dev_err(ctrl->dev, "tx dma init failed\n");
 		/* Let the next wakeup set up both queues again */
 		dmaengine_terminate_sync(ctrl->dma_rx_channel);
-		dma_free_coherent(ctrl->dev,
-				  QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN,
-				  ctrl->rx_base, ctrl->rx_phys_base);
-		ctrl->rx_base = NULL;
 		dma_release_channel(ctrl->dma_rx_channel);
 		ctrl->dma_rx_channel = NULL;
 	}
@@ -831,7 +829,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 	}
 
 	/* The message queues failed to come up as the NGD woke */
-	if (!ctrl->tx_base || !ctrl->rx_base)
+	if (!ctrl->dma_tx_channel || !ctrl->dma_rx_channel)
 		return -EAGAIN;
 
 	pbuf = qcom_slim_ngd_tx_msg_get(ctrl, txn->rl, &tx_sent);
@@ -1235,19 +1233,11 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 {
 	if (ctrl->dma_rx_channel) {
 		dmaengine_terminate_sync(ctrl->dma_rx_channel);
-		dma_free_coherent(ctrl->dev,
-				  QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN,
-				  ctrl->rx_base, ctrl->rx_phys_base);
-		ctrl->rx_base = NULL;
 		dma_release_channel(ctrl->dma_rx_channel);
 	}
 
 	if (ctrl->dma_tx_channel) {
 		dmaengine_terminate_sync(ctrl->dma_tx_channel);
-		dma_free_coherent(ctrl->dev,
-				  (QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN,
-				  ctrl->tx_base, ctrl->tx_phys_base);
-		ctrl->tx_base = NULL;
 		dma_release_channel(ctrl->dma_tx_channel);
 	}
 
@@ -1261,8 +1251,7 @@ static int qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
 	u32 cfg = readl_relaxed(ctrl->ngd->base);
 	int ret;
 
-	if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN ||
-		ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP) {
+	if (!ctrl->dma_rx_channel) {
 		ret = qcom_slim_ngd_init_dma(ctrl);
 		if (ret)
 			return ret;
@@ -1859,6 +1848,9 @@ static int __maybe_unused qcom_slim_ngd_runtime_suspend(struct device *dev)
 		dev_info(ctrl->dev, "slim resource not idle:%d\n", ret);
 	if (!ret || ret == -ETIMEDOUT)
 		ctrl->state = QCOM_SLIM_NGD_CTRL_ASLEEP;
+	else
+		/* The bus stays up and needs its message queues back */
+		qcom_slim_ngd_setup(ctrl);
 
 	return ret;
 }
