@@ -49,6 +49,7 @@ struct mdp5_kms {
 
 	/* io/register spaces: */
 	void __iomem *mmio;
+	void __iomem *vbif;
 
 	struct clk *axi_clk;
 	struct clk *ahb_clk;

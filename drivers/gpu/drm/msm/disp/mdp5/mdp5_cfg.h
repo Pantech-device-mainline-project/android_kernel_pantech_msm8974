@@ -103,6 +103,11 @@ struct mdp5_perf_block {
 	u32 prefill_pp_pixels;
 };
 
+struct mdp5_reg_setting {
+	u32 offset;
+	u32 value;
+};
+
 struct mdp5_cfg_hw {
 	char  *name;
 
@@ -122,6 +127,11 @@ struct mdp5_cfg_hw {
 	struct mdp5_wb_block wb;
 	struct mdp5_intf_block intf;
 	struct mdp5_perf_block perf;
+
+	/* written at each power up, the VBIF one too if there is any */
+	const struct mdp5_reg_setting *settings;
+	unsigned int num_settings;
+	const struct mdp5_reg_setting *vbif_setting;
 
 	uint32_t max_clk;
 };

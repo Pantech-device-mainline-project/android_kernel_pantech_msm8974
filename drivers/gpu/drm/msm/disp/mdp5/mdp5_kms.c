@@ -28,30 +28,6 @@ static int mdp5_hw_init(struct msm_kms *kms)
 
 	pm_runtime_get_sync(dev);
 
-	/* Magic unknown register writes:
-	 *
-	 *    W VBIF:0x004 00000001      (mdss_mdp.c:839)
-	 *    W MDP5:0x2e0 0xe9          (mdss_mdp.c:839)
-	 *    W MDP5:0x2e4 0x55          (mdss_mdp.c:839)
-	 *    W MDP5:0x3ac 0xc0000ccc    (mdss_mdp.c:839)
-	 *    W MDP5:0x3b4 0xc0000ccc    (mdss_mdp.c:839)
-	 *    W MDP5:0x3bc 0xcccccc      (mdss_mdp.c:839)
-	 *    W MDP5:0x4a8 0xcccc0c0     (mdss_mdp.c:839)
-	 *    W MDP5:0x4b0 0xccccc0c0    (mdss_mdp.c:839)
-	 *    W MDP5:0x4b8 0xccccc000    (mdss_mdp.c:839)
-	 *
-	 * Downstream fbdev driver gets these register offsets/values
-	 * from DT.. not really sure what these registers are or if
-	 * different values for different boards/SoC's, etc.  I guess
-	 * they are the golden registers.
-	 *
-	 * Not setting these does not seem to cause any problem.  But
-	 * we may be getting lucky with the bootloader initializing
-	 * them for us.  OTOH, if we can always count on the bootloader
-	 * setting the golden registers, then perhaps we don't need to
-	 * care.
-	 */
-
 	spin_lock_irqsave(&mdp5_kms->resource_lock, flags);
 	mdp5_write(mdp5_kms, REG_MDP5_DISP_INTF_SEL, 0);
 	spin_unlock_irqrestore(&mdp5_kms->resource_lock, flags);
@@ -348,6 +324,25 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
 	return 0;
 }
 
+/* The power up resets them, and nothing else sets them */
+static void mdp5_write_settings(struct mdp5_kms *mdp5_kms)
+{
+	const struct mdp5_cfg_hw *hw;
+	unsigned int i;
+
+	/* not known yet when the revision is read */
+	if (!mdp5_kms->cfg)
+		return;
+
+	hw = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
+	for (i = 0; i < hw->num_settings; i++)
+		mdp5_write(mdp5_kms, hw->settings[i].offset, hw->settings[i].value);
+
+	if (hw->vbif_setting && mdp5_kms->vbif)
+		writel(hw->vbif_setting->value,
+		       mdp5_kms->vbif + hw->vbif_setting->offset);
+}
+
 static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 {
 	DBG("");
@@ -360,6 +355,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
 	clk_prepare_enable(mdp5_kms->lut_clk);
 	clk_prepare_enable(mdp5_kms->tbu_clk);
 	clk_prepare_enable(mdp5_kms->tbu_rt_clk);
+
+	mdp5_write_settings(mdp5_kms);
 
 	return 0;
 }
@@ -926,6 +923,7 @@ static int mdp5_setup_interconnect(struct platform_device *pdev)
 static int mdp5_dev_probe(struct platform_device *pdev)
 {
 	struct mdp5_kms *mdp5_kms;
+	struct resource *res;
 	int ret, irq;
 
 	DBG("");
@@ -948,6 +946,13 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 	mdp5_kms->mmio = msm_ioremap(pdev, "mdp_phys");
 	if (IS_ERR(mdp5_kms->mmio))
 		return PTR_ERR(mdp5_kms->mmio);
+
+	/* belongs to the MDSS, which does not map it */
+	res = platform_get_resource_byname(to_platform_device(pdev->dev.parent),
+					   IORESOURCE_MEM, "vbif_phys");
+	if (res)
+		mdp5_kms->vbif = devm_ioremap(&pdev->dev, res->start,
+					      resource_size(res));
 
 	/* mandatory clocks: */
 	ret = get_clk(pdev, &mdp5_kms->axi_clk, "bus", true);

@@ -95,6 +95,20 @@ static const struct mdp5_cfg_hw msm8x26_config = {
 	.max_clk = 200000000,
 };
 
+/* qcom,mdp-settings and qcom,vbif-settings of the vendor kernel */
+static const struct mdp5_reg_setting msm8x74_settings[] = {
+	{ 0x001e0, 0x000000e9 },	/* priorities of the fetches */
+	{ 0x001e4, 0x00000055 },
+	{ 0x002ac, 0xc0000ccc },	/* clocks of the pipes */
+	{ 0x002b4, 0xc0000ccc },
+	{ 0x002bc, 0x00cccccc },
+	{ 0x003a8, 0x0cccc0c0 },
+	{ 0x003b0, 0xccccc0c0 },
+	{ 0x003b8, 0xccccc000 },
+};
+
+static const struct mdp5_reg_setting msm8x74_vbif_setting = { 0x4, 0x1 };
+
 static const struct mdp5_cfg_hw msm8x74_config = {
 	.name = "msm8x74",
 	.mdp = {
@@ -186,6 +200,9 @@ static const struct mdp5_cfg_hw msm8x74_config = {
 		.prefill_scaler_lines_caf = 4,
 		.prefill_pp_pixels = 4096,
 	},
+	.settings = msm8x74_settings,
+	.num_settings = ARRAY_SIZE(msm8x74_settings),
+	.vbif_setting = &msm8x74_vbif_setting,
 	.max_clk = 320000000,
 };
 
