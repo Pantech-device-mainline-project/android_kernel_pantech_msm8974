@@ -39,7 +39,10 @@ static int btqcomsmd_recv(struct hci_dev *hdev, unsigned int type,
 	hci_skb_pkt_type(skb) = type;
 	skb_put_data(skb, data, count);
 
-	return hci_recv_frame(hdev, skb);
+	/* An error would keep the packet in the FIFO, but it is copied already */
+	hci_recv_frame(hdev, skb);
+
+	return 0;
 }
 
 static int btqcomsmd_acl_callback(struct rpmsg_device *rpdev, void *data,
