@@ -31,6 +31,7 @@ struct q6afe_dai_data {
 	struct q6afe_port *port[AFE_PORT_MAX];
 	struct q6afe_port_config port_config[AFE_PORT_MAX];
 	bool is_port_started[AFE_PORT_MAX];
+	struct q6afe_port_config started_config[AFE_PORT_MAX];
 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
 };
 
@@ -405,12 +406,22 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 	int rc;
 
 	if (dai_data->is_port_started[dai->id]) {
+		/*
+		 * A restart after an underrun: stopping the port here closes
+		 * the SLIMbus port of the codec, which only hw_params opens.
+		 */
+		if (!memcmp(&dai_data->started_config[dai->id],
+			    &dai_data->port_config[dai->id],
+			    sizeof(dai_data->port_config[dai->id])))
+			return 0;
+
 		/* stop the port and restart with new port config */
 		rc = q6afe_port_stop(dai_data->port[dai->id]);
 		if (rc < 0) {
 			dev_err(dai->dev, "fail to close AFE port (%d)\n", rc);
 			return rc;
 		}
+		dai_data->is_port_started[dai->id] = false;
 	}
 
 	switch (dai->id) {
@@ -462,6 +473,7 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 		return rc;
 	}
 	dai_data->is_port_started[dai->id] = true;
+	dai_data->started_config[dai->id] = dai_data->port_config[dai->id];
 
 	return 0;
 }
