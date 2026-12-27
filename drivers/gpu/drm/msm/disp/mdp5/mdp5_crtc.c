@@ -13,6 +13,7 @@
 #include <drm/drm_crtc.h>
 #include <drm/drm_flip_work.h>
 #include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
@@ -721,6 +722,100 @@ static unsigned long mdp5_plane_core_clk(const struct mdp5_cfg_hw *hw_cfg,
 		       mode->htotal);
 }
 
+/* The bytes of the source lines a pipe fetches in the time of a display line */
+static u64 mdp5_plane_line_bytes(const struct drm_plane_state *pstate)
+{
+	const struct drm_format_info *info = pstate->fb->format;
+	u32 src_w = drm_rect_width(&pstate->src) >> 16;
+	u32 src_h = drm_rect_height(&pstate->src) >> 16;
+	u32 dst_h = drm_rect_height(&pstate->dst);
+	u32 bytes = src_w * info->cpp[0];
+	int i;
+
+	for (i = 1; i < info->num_planes; i++)
+		bytes += src_w * info->cpp[i] / (info->hsub * info->vsub);
+
+	return div_u64((u64)bytes * src_h, dst_h);
+}
+
+/*
+ * The bytes a pipe fetches before its first line: outstanding transactions,
+ * latency buffer, lines of the scaler and, at the top, the ping-pong buffer
+ * (vendor mdss_mdp_perf_calc_pipe_prefill_video()).
+ */
+static u32 mdp5_plane_prefill_bytes(const struct mdp5_cfg_hw *hw_cfg,
+				    const struct drm_display_mode *mode,
+				    const struct drm_plane_state *pstate)
+{
+	const struct drm_format_info *info = pstate->fb->format;
+	const struct mdp5_perf_block *perf = &hw_cfg->perf;
+	u32 src_w = drm_rect_width(&pstate->src) >> 16;
+	u32 src_h = drm_rect_height(&pstate->src) >> 16;
+	u32 dst_h = drm_rect_height(&pstate->dst);
+	u32 cpp = info->cpp[0], lines = perf->prefill_scaler_lines_bilinear;
+	u32 bytes;
+
+	/* the vendor kernel counts the chroma of semi-planar formats here */
+	if (info->is_yuv && info->num_planes == 2)
+		cpp = 2;
+
+	bytes = ALIGN(src_w * cpp * 2, hw_cfg->smp.mmb_size ?: 1);
+	if (info->is_yuv) {
+		bytes = bytes * 2 + perf->prefill_y_buf_bytes;
+		if (src_h <= dst_h)
+			lines = perf->prefill_scaler_lines_caf;
+	}
+	bytes += perf->prefill_ot_bytes;
+
+	if (src_h != dst_h)
+		bytes += lines * src_w * (info->is_yuv ? 2 : cpp);
+
+	if (pstate->dst.y1 <= DIV_ROUND_UP(perf->prefill_pp_pixels, mode->hdisplay))
+		bytes += div_u64((u64)(src_w * cpp * perf->prefill_pp_pixels /
+				       mode->hdisplay) * src_h, dst_h);
+
+	return bytes;
+}
+
+/*
+ * The memory bandwidth of the planes in kB/s, as the vendor
+ * mdss_mdp_perf_bw_check(): what the planes on the same lines fetch together,
+ * or what all of them prefill in the vertical blanking of a video mode panel
+ * if that is more.
+ */
+static u64 mdp5_crtc_bandwidth(const struct mdp5_cfg_hw *hw_cfg,
+			       const struct drm_display_mode *mode,
+			       const struct plane_state *pstates, int cnt,
+			       bool cmd_mode)
+{
+	u32 vblank = mode->vtotal - mode->vsync_start;
+	u64 max_bytes = 0, prefill = 0;
+	int i, j;
+
+	/* the sum only grows at the first line of a plane */
+	for (i = 0; i < cnt; i++) {
+		int y = pstates[i].state->base.dst.y1;
+		u64 bytes = 0;
+
+		for (j = 0; j < cnt; j++) {
+			const struct drm_plane_state *p = &pstates[j].state->base;
+
+			if (p->dst.y1 <= y && y < p->dst.y2)
+				bytes += mdp5_plane_line_bytes(p);
+		}
+		max_bytes = max(max_bytes, bytes);
+
+		if (!cmd_mode)
+			prefill += mdp5_plane_prefill_bytes(hw_cfg, mode,
+							    &pstates[i].state->base);
+	}
+
+	if (vblank)
+		max_bytes = max(max_bytes, div_u64(prefill, vblank));
+
+	return div_u64(max_bytes * mode->clock, mode->htotal);
+}
+
 static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 		struct drm_atomic_commit *state)
 {
@@ -735,6 +830,8 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 	const struct mdp5_cfg_hw *hw_cfg;
 	const struct drm_plane_state *pstate;
 	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+	bool cmd_mode = intf->mode == MDP5_INTF_DSI_MODE_COMMAND;
+	u32 max_bw;
 	bool cursor_plane = false;
 	bool need_right_mixer = false;
 	int cnt = 0, i;
@@ -759,8 +856,7 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 		pstates[cnt].plane = plane;
 		pstates[cnt].state = to_mdp5_plane_state(pstate);
 
-		mdp5_pstate->needs_dirtyfb =
-			intf->mode == MDP5_INTF_DSI_MODE_COMMAND;
+		mdp5_pstate->needs_dirtyfb = cmd_mode;
 
 		/*
 		 * if any plane on this crtc uses 2 hwpipes, then we need
@@ -784,6 +880,18 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 		DRM_DEBUG_ATOMIC("%s: needs a core clock of %lu Hz\n",
 				 crtc->name, mdp5_cstate->core_clk_rate);
 		return -ERANGE;
+	}
+
+	/* more than the memory delivers in time: the panel would go black */
+	max_bw = cmd_mode ? hw_cfg->perf.max_bw_cmd : hw_cfg->perf.max_bw_video;
+	if (max_bw) {
+		u64 bw = mdp5_crtc_bandwidth(hw_cfg, mode, pstates, cnt, cmd_mode);
+
+		if (bw > max_bw) {
+			DRM_DEBUG_ATOMIC("%s: needs %llu of %u kB/s\n",
+					 crtc->name, bw, max_bw);
+			return -E2BIG;
+		}
 	}
 
 	/*

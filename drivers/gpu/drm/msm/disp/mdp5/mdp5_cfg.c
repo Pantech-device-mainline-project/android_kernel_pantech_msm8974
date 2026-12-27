@@ -177,7 +177,14 @@ static const struct mdp5_cfg_hw msm8x74_config = {
 	.perf = {
 		.ab_inefficiency = 200,
 		.ib_inefficiency = 120,
-		.clk_inefficiency = 125
+		.clk_inefficiency = 125,
+		.max_bw_video = 2300000,
+		.max_bw_cmd = 3000000,
+		.prefill_ot_bytes = 1024,
+		.prefill_y_buf_bytes = 4096,
+		.prefill_scaler_lines_bilinear = 2,
+		.prefill_scaler_lines_caf = 4,
+		.prefill_pp_pixels = 4096,
 	},
 	.max_clk = 320000000,
 };

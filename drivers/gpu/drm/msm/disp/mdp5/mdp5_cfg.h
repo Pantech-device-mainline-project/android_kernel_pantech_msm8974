@@ -90,6 +90,17 @@ struct mdp5_perf_block {
 	u32 ab_inefficiency;
 	u32 ib_inefficiency;
 	u32 clk_inefficiency;
+
+	/* most that all planes may fetch at a time in kB/s, 0: no limit */
+	u32 max_bw_video;
+	u32 max_bw_cmd;
+
+	/* what a pipe fetches ahead of its first line */
+	u32 prefill_ot_bytes;
+	u32 prefill_y_buf_bytes;
+	u32 prefill_scaler_lines_bilinear;
+	u32 prefill_scaler_lines_caf;
+	u32 prefill_pp_pixels;
 };
 
 struct mdp5_cfg_hw {
