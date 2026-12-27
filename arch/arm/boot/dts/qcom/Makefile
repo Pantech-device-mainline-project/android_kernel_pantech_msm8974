@@ -52,6 +52,7 @@ dtb-$(CONFIG_ARCH_QCOM) += \
 	qcom-msm8974-pantech-ef60s.dtb \
 	qcom-msm8974-pantech-ef61k.dtb \
 	qcom-msm8974-pantech-ef62l.dtb \
+	qcom-msm8974-pantech-ef65s.dtb \
 	qcom-msm8974-samsung-hlte.dtb \
 	qcom-msm8974-sony-xperia-rhine-amami.dtb \
 	qcom-msm8974-sony-xperia-rhine-honami.dtb \

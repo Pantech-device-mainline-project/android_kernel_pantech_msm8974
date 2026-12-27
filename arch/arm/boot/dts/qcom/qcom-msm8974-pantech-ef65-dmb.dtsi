@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The T-DMB receiver of the Pantech VEGA Pop-up Note (EF65): the RAONTECH
+ * MTV319 of the EF60 on BLSP1 QUP1 SPI, but with its core on L3 of the
+ * PM8941, as in tdmb_modeldef.h of the vendor kernel.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&blsp1_spi1 {
+	status = "okay";
+
+	tdmb@0 {
+		compatible = "raontech,mtv319";
+		reg = <0>;
+		/* the rate the chip runs at on the EF60; the vendor has 10.8 MHz */
+		spi-max-frequency = <5400000>;
+		interrupts-extended = <&tlmm 92 IRQ_TYPE_EDGE_FALLING>;
+		clocks = <&rpmcc RPM_SMD_CXO_A1>;
+		clock-names = "xo";
+		vdd-supply = <&pm8941_l3>;
+		power-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&mtv319_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	mtv319_default: mtv319-default-state {
+		power-pins {
+			pins = "gpio91";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		irq-pins {
+			pins = "gpio92";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};

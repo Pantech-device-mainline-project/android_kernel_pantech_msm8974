@@ -13,6 +13,7 @@ static const char * const msm8974_dt_match[] __initconst = {
 	"pantech,ef56",
 	"pantech,ef59",
 	"pantech,ef60",
+	"pantech,ef65",
 	NULL
 };
 

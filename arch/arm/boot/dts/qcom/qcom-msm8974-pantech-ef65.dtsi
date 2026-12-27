@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pantech VEGA Pop-up Note (EF65), as msm8974-ef65s.dtsi of the vendor
+ * kernel: the board of the VEGA Secret Up (EF60) with the pen of the VEGA
+ * Secret Note (EF59) and the camera and the LEDs of the VEGA Iron 2 (EF63).
+ * Written from the vendor sources and firmware, not tried on a phone.
+ *
+ * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
+ */
+
+#include <dt-bindings/clock/qcom,rpmcc.h>
+
+#include "qcom-msm8974-v2.2.dtsi"
+#include "qcom-msm8974-pantech-common.dtsi"
+
+/ {
+	/* The aboot picks the DTB by these and by the board id of the variant */
+	qcom,msm-id = <126 0x20002>, <185 0x20002>, <186 0x20002>;
+
+	/* The vendor gpio_switch node of the Hall sensor of the cover */
+	switches {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&switches_default>;
+		pinctrl-names = "default";
+
+		event-cover {
+			label = "Smart cover";
+			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <10>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * The other vendor gpio_switch node, the slot of the pen. Its flag is
+	 * the opposite of the EF59: low with the pen in.
+	 */
+	vpen-detect {
+		compatible = "pantech,vpen-detect";
+		gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
+		debounce-interval = <10>;
+		wakeup-source;
+
+		pinctrl-0 = <&vpen_default>;
+		pinctrl-names = "default";
+	};
+
+	/* Touch DVDD switch, vendor GPIO_TOUCH_DVDD */
+	vreg_touch_dvdd: regulator-touch-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch-dvdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		pinctrl-0 = <&touch_dvdd_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&blsp1_i2c2 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* Atmel mXT540S with its recents and back keys (T15) under the panel */
+	touchscreen@4a {
+		compatible = "atmel,maxtouch";
+		reg = <0x4a>;
+
+		interrupts-extended = <&tlmm 61 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+		vdda-supply = <&pm8941_l10>;
+		vdd-supply = <&vreg_touch_dvdd>;
+
+		linux,keycodes = <KEY_APPSELECT KEY_BACK>;
+
+		pinctrl-0 = <&touch_default>;
+		pinctrl-names = "default";
+	};
+};
+
+/* The touch AVDD, 2.8 V as the vendor kernel sets it */
+&pm8941_l10 {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&tlmm {
+	touch_default: touch-default-state {
+		int-pins {
+			pins = "gpio61";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		reset-pins {
+			pins = "gpio60";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	switches_default: switches-default-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	vpen_default: vpen-default-state {
+		pins = "gpio79";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	touch_dvdd_default: touch-dvdd-default-state {
+		pins = "gpio94";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&usb3 {
+	qcom,hsphy-init = <0x00f199a4>;
+	extcon = <&usb_id>, <&usb_id>;
+};
+
+/* VBUS from the USB charging path of the PMIC, whose charger is unused */
+&usb_id {
+	interrupts = <0x0 0x9 0 IRQ_TYPE_EDGE_BOTH>,
+		     <0x0 0x13 1 IRQ_TYPE_EDGE_BOTH>;
+	interrupt-names = "usb_id", "usb_vbus";
+};
+
+#include "qcom-msm8974-pantech-ef59-ef60-battery.dtsi"
+#include "qcom-msm8974-pantech-r63311-panel.dtsi"
+#include "qcom-msm8974-pantech-rgb-leds.dtsi"
+#include "qcom-msm8974-pantech-audio.dtsi"
+#include "qcom-msm8974-pantech-nfc.dtsi"
+#include "qcom-msm8974-pantech-imx214-camera.dtsi"
+#include "qcom-msm8974-pantech-ef65-dmb.dtsi"
+
+&camera0 {
+	gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>,
+		<&tlmm 95 GPIO_ACTIVE_HIGH>,
+		<&tlmm 81 GPIO_ACTIVE_HIGH>,
+		<&tlmm 96 GPIO_ACTIVE_HIGH>;
+};
+
+&charger {
+	/* with a cold or warm battery */
+	summit,charge-current-compensation-microamp = <900000>;
+};
+
+&eeprom0 {
+	gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>,
+		<&tlmm 90 GPIO_ACTIVE_HIGH>;
+};
+
+/* The vendor OEM_BATTERY_STD_RCOMP of the EF65 */
+&fuel_gauge {
+	maxim,rcomp = /bits/ 8 <0x5d>;
+};
+
+&mdss_dsi0_phy {
+	/* qcom,mdss-dsi-t-clk-pre and -post */
+	pantech,dsi-clk-pre-post = /bits/ 8 <0x36 0x1e>;
+};
+
+/* The XO buffer A2 runs freely, without the CLK_REQ of the controller */
+&nfc {
+	clocks = <&rpmcc RPM_SMD_CXO_A2>;
+	pantech,xo-suspend-off;
+};
+
+/* The panel of the EF60 */
+&panel {
+	compatible = "pantech,ef60-r63311";
+};
+
+/* The indicator has its own white, and the touch keys are lit by the PMIC */
+&pm8941_lpg {
+	pantech,boot-rainbow-weights = <67 42 100>;
+
+	led@9 {
+		reg = <9>;
+		color = <LED_COLOR_ID_WHITE>;
+		label = "button-backlight1";
+	};
+
+	led@a {
+		reg = <10>;
+		color = <LED_COLOR_ID_WHITE>;
+		label = "button-backlight2";
+	};
+};
+
+&sound {
+	model = "ef65-taiko";
+};
+
+/* The speaker is on the 5 V boost, not on the battery */
+&wcd9320 {
+	vdd-spkdrv-supply = <&pm8941_5v>;
+};
