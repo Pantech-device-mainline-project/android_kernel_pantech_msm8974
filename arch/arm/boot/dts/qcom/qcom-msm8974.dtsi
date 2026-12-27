@@ -63,6 +63,10 @@
 			#cooling-cells = <2>;
 			qcom,saw = <&saw1>;
 			cpu-idle-states = <&cpu_spc>;
+
+			cpu1_hotplug: thermal-hotplug {
+				#cooling-cells = <2>;
+			};
 		};
 
 		cpu2: cpu@2 {
@@ -76,6 +80,10 @@
 			#cooling-cells = <2>;
 			qcom,saw = <&saw2>;
 			cpu-idle-states = <&cpu_spc>;
+
+			cpu2_hotplug: thermal-hotplug {
+				#cooling-cells = <2>;
+			};
 		};
 
 		cpu3: cpu@3 {
@@ -89,6 +97,10 @@
 			#cooling-cells = <2>;
 			qcom,saw = <&saw3>;
 			cpu-idle-states = <&cpu_spc>;
+
+			cpu3_hotplug: thermal-hotplug {
+				#cooling-cells = <2>;
+			};
 		};
 
 		l2: l2-cache {
@@ -2468,12 +2480,17 @@
 
 			trips {
 				cpu_alert0: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <90000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
-				cpu_crit0: trip1 {
+				cpu_hot0: trip1 {
 					temperature = <110000>;
+					hysteresis = <10000>;
+					type = "passive";
+				};
+				cpu_crit0: trip2 {
+					temperature = <115000>;
 					hysteresis = <2000>;
 					type = "critical";
 				};
@@ -2483,6 +2500,12 @@
 				map0 {
 					trip = <&cpu_alert0>;
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu_hot0>;
+					cooling-device = <&cpu1_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2495,12 +2518,17 @@
 
 			trips {
 				cpu_alert1: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <90000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
-				cpu_crit1: trip1 {
+				cpu_hot1: trip1 {
 					temperature = <110000>;
+					hysteresis = <20000>;
+					type = "passive";
+				};
+				cpu_crit1: trip2 {
+					temperature = <115000>;
 					hysteresis = <2000>;
 					type = "critical";
 				};
@@ -2510,6 +2538,10 @@
 				map0 {
 					trip = <&cpu_alert1>;
 					cooling-device = <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu_hot1>;
+					cooling-device = <&cpu1_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2522,12 +2554,17 @@
 
 			trips {
 				cpu_alert2: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <90000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
-				cpu_crit2: trip1 {
+				cpu_hot2: trip1 {
 					temperature = <110000>;
+					hysteresis = <20000>;
+					type = "passive";
+				};
+				cpu_crit2: trip2 {
+					temperature = <115000>;
 					hysteresis = <2000>;
 					type = "critical";
 				};
@@ -2537,6 +2574,10 @@
 				map0 {
 					trip = <&cpu_alert2>;
 					cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu_hot2>;
+					cooling-device = <&cpu2_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
@@ -2549,12 +2590,17 @@
 
 			trips {
 				cpu_alert3: trip0 {
-					temperature = <75000>;
-					hysteresis = <2000>;
+					temperature = <90000>;
+					hysteresis = <10000>;
 					type = "passive";
 				};
-				cpu_crit3: trip1 {
+				cpu_hot3: trip1 {
 					temperature = <110000>;
+					hysteresis = <20000>;
+					type = "passive";
+				};
+				cpu_crit3: trip2 {
+					temperature = <115000>;
 					hysteresis = <2000>;
 					type = "critical";
 				};
@@ -2564,6 +2610,10 @@
 				map0 {
 					trip = <&cpu_alert3>;
 					cooling-device = <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+				map1 {
+					trip = <&cpu_hot3>;
+					cooling-device = <&cpu3_hotplug THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 				};
 			};
 		};
