@@ -14,12 +14,14 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 
 #define USB_ID_DEBOUNCE_MS	5	/* ms */
 
 struct qcom_usb_extcon_info {
+	struct device *dev;
 	struct extcon_dev *edev;
 	int id_irq;
 	int vbus_irq;
@@ -77,6 +79,8 @@ static irqreturn_t qcom_usb_irq_handler(int irq, void *dev_id)
 {
 	struct qcom_usb_extcon_info *info = dev_id;
 
+	/* keep the system awake until the work has told the change */
+	pm_wakeup_event(info->dev, 10 * USB_ID_DEBOUNCE_MS);
 	queue_delayed_work(system_power_efficient_wq, &info->wq_detcable,
 			   info->debounce_jiffies);
 
@@ -93,6 +97,7 @@ static int qcom_usb_extcon_probe(struct platform_device *pdev)
 	if (!info)
 		return -ENOMEM;
 
+	info->dev = dev;
 	info->edev = devm_extcon_dev_allocate(dev, qcom_usb_extcon_cable);
 	if (IS_ERR(info->edev)) {
 		dev_err(dev, "failed to allocate extcon device\n");
