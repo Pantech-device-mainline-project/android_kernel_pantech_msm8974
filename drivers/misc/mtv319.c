@@ -24,6 +24,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/poll.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/uaccess.h>
@@ -180,6 +181,7 @@ struct mtv319 {
 	struct device *dev;
 	struct spi_device *spi;
 	struct gpio_desc *enable_gpio;
+	struct regulator *vdd;		/* NULL with an enable GPIO */
 	struct gpio_desc *power_gpio;
 	struct clk *xo;
 	int irq;
@@ -519,6 +521,8 @@ out:
 
 static void mtv319_chip_off(struct mtv319 *m)
 {
+	if (m->vdd)
+		regulator_disable(m->vdd);
 	gpiod_set_value_cansleep(m->enable_gpio, 0);
 	gpiod_set_value_cansleep(m->power_gpio, 0);
 	usleep_range(1000, 1500);
@@ -546,6 +550,13 @@ static int mtv319_power_on(struct mtv319 *m)
 		return ret;
 
 	usleep_range(1000, 1500);
+	if (m->vdd) {
+		ret = regulator_enable(m->vdd);
+		if (ret) {
+			clk_disable_unprepare(m->xo);
+			return ret;
+		}
+	}
 	gpiod_set_value_cansleep(m->enable_gpio, 1);
 	gpiod_set_value_cansleep(m->power_gpio, 1);
 	msleep(20);
@@ -946,7 +957,20 @@ static int mtv319_probe(struct spi_device *spi)
 	if (!m->cmd || !m->buf || !m->record)
 		return -ENOMEM;
 
-	m->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+	/* The board switches the core supply by a GPIO or as a regulator */
+	m->vdd = devm_regulator_get_optional(dev, "vdd");
+	if (IS_ERR(m->vdd)) {
+		if (PTR_ERR(m->vdd) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(m->vdd),
+					     "failed to get the supply\n");
+		m->vdd = NULL;
+	}
+
+	if (m->vdd)
+		m->enable_gpio = devm_gpiod_get_optional(dev, "enable",
+							 GPIOD_OUT_LOW);
+	else
+		m->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
 	if (IS_ERR(m->enable_gpio))
 		return dev_err_probe(dev, PTR_ERR(m->enable_gpio),
 				     "failed to get the enable GPIO\n");
