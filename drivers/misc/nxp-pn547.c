@@ -52,6 +52,8 @@ struct pn547 {
 	struct gpio_desc *ven;
 	struct gpio_desc *firm;
 	struct gpio_desc *irq_gpio;
+	struct clk *xo;
+	bool xo_suspend_off;
 	wait_queue_head_t read_wq;
 	struct mutex read_lock;
 	struct mutex write_lock;
@@ -410,7 +412,6 @@ static int pn547_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct pn547 *pn;
-	struct clk *xo;
 	int ret;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -436,11 +437,14 @@ static int pn547_probe(struct i2c_client *client)
 
 	/*
 	 * Reference clock: XO buffer A2 in pin control mode (stock cxo_a2_pin),
-	 * so it only runs while the controller asserts CLK_REQ.
+	 * so it only runs while the controller asserts CLK_REQ. Boards without
+	 * that line keep the buffer on, except in suspend.
 	 */
-	xo = devm_clk_get_optional_enabled(dev, "xo");
-	if (IS_ERR(xo))
-		return dev_err_probe(dev, PTR_ERR(xo), "xo clock\n");
+	pn->xo = devm_clk_get_optional_enabled(dev, "xo");
+	if (IS_ERR(pn->xo))
+		return dev_err_probe(dev, PTR_ERR(pn->xo), "xo clock\n");
+	pn->xo_suspend_off = device_property_read_bool(dev,
+						       "pantech,xo-suspend-off");
 
 	if (client->irq <= 0)
 		client->irq = gpiod_to_irq(pn->irq_gpio);
@@ -499,16 +503,21 @@ static int pn547_suspend(struct device *dev)
 
 	if (pn->powered && device_may_wakeup(dev))
 		enable_irq_wake(pn->client->irq);
+	if (pn->xo_suspend_off)
+		clk_disable_unprepare(pn->xo);
 	return 0;
 }
 
 static int pn547_resume(struct device *dev)
 {
 	struct pn547 *pn = dev_get_drvdata(dev);
+	int ret = 0;
 
+	if (pn->xo_suspend_off)
+		ret = clk_prepare_enable(pn->xo);
 	if (pn->powered && device_may_wakeup(dev))
 		disable_irq_wake(pn->client->irq);
-	return 0;
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(pn547_pm_ops, pn547_suspend, pn547_resume);
