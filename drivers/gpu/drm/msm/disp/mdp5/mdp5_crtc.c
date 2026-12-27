@@ -33,6 +33,7 @@ struct mdp5_crtc {
 
 	/* if there is a pending flip, these will be non-null: */
 	struct drm_pending_vblank_event *event;
+	bool event_vblank_ref;	/* and holds a vblank reference */
 
 	/* Bits have been flushed at the last commit,
 	 * used to decide if a vsync has happened since last commit.
@@ -152,6 +153,9 @@ static void complete_flip(struct drm_crtc *crtc, struct drm_file *file)
 		mdp5_crtc->event = NULL;
 		DBG("%s: send event: %p", crtc->name, event);
 		drm_crtc_send_vblank_event(crtc, event);
+		if (mdp5_crtc->event_vblank_ref)
+			drm_crtc_vblank_put(crtc);
+		mdp5_crtc->event_vblank_ref = false;
 	}
 	spin_unlock_irqrestore(&dev->event_lock, flags);
 
@@ -988,6 +992,10 @@ static void mdp5_crtc_atomic_flush(struct drm_crtc *crtc,
 	DBG("%s: event: %p", crtc->name, crtc->state->event);
 
 	WARN_ON(mdp5_crtc->event);
+
+	/* The core only knows the time of the flip while it counts vblanks */
+	if (crtc->state->event && mdp5_cstate->ctl)
+		mdp5_crtc->event_vblank_ref = !drm_crtc_vblank_get(crtc);
 
 	spin_lock_irqsave(&dev->event_lock, flags);
 	mdp5_crtc->event = crtc->state->event;

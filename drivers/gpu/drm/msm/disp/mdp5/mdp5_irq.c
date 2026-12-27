@@ -89,11 +89,12 @@ irqreturn_t mdp5_irq(struct msm_kms *kms)
 
 	VERB("status=%08x", status);
 
-	mdp_dispatch_irqs(mdp_kms, status);
-
+	/* First the vblank: the event of a flip it completes carries its time */
 	drm_for_each_crtc(crtc, dev)
 		if (status & mdp5_crtc_vblank(crtc))
 			drm_crtc_handle_vblank(crtc);
+
+	mdp_dispatch_irqs(mdp_kms, status);
 
 	return IRQ_HANDLED;
 }
