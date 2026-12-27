@@ -19,6 +19,7 @@
 #include <linux/usb/of.h>
 #include <linux/regulator/consumer.h>
 #include <linux/extcon.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
@@ -923,6 +924,9 @@ static int dwc3_qcom_vbus_notifier(struct notifier_block *nb,
 				   unsigned long state, void *data)
 {
 	struct dwc3_qcom *qcom = container_of(nb, struct dwc3_qcom, vbus_nb);
+
+	/* the change may have woken the system, which is to see it handled */
+	pm_wakeup_event(&qcom->usb_psy->dev, 2 * MSEC_PER_SEC);
 
 	/* not a cable taken out when VBUS only breaks down for a moment */
 	mod_delayed_work(system_freezable_wq, &qcom->chg_work,
