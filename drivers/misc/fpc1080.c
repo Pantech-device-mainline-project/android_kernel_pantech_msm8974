@@ -27,6 +27,8 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm.h>
+#include <linux/pm_wakeup.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
@@ -61,6 +63,8 @@
 #define FPC1080_ATTACH_DEBOUNCE			msecs_to_jiffies(20)
 /* What the cover needs to sit before the sensor is talked to */
 #define FPC1080_ATTACH_SETTLE			msecs_to_jiffies(2000)
+/* From an interrupt of a swipe until user space has read and matched it */
+#define FPC1080_WAKE_MS				2000
 
 #define FPC1080_IOCTL_START_CAPTURE		_IO(0xfc, 0)
 #define FPC1080_IOCTL_ABORT_CAPTURE		_IO(0xfc, 1)
@@ -95,6 +99,10 @@ struct fpc1080 {
 
 	wait_queue_head_t irq_wait;
 	bool irq_seen;
+	/* The capture work holds it while it may use the SPI */
+	struct mutex io_lock;
+	bool suspended;
+	bool irq_wake;
 
 	struct work_struct capture_work;
 	bool capture_stop;
@@ -175,10 +183,29 @@ static irqreturn_t fpc1080_interrupt(int irq, void *data)
 {
 	struct fpc1080 *fpc = data;
 
+	/* A swipe user space waits for: stay up until it has looked at it */
+	if (!READ_ONCE(fpc->capture_done))
+		pm_wakeup_event(&fpc->spi->dev, FPC1080_WAKE_MS);
+
 	WRITE_ONCE(fpc->irq_seen, true);
 	wake_up(&fpc->irq_wait);
 
 	return IRQ_HANDLED;
+}
+
+/*
+ * The capture work is not frozen in a suspend, as it waits for the finger that
+ * ends it. Keep it off the SPI until the resume.
+ */
+static void fpc1080_io_lock(struct fpc1080 *fpc)
+{
+	mutex_lock(&fpc->io_lock);
+	while (fpc->suspended && !READ_ONCE(fpc->capture_stop)) {
+		mutex_unlock(&fpc->io_lock);
+		wait_event_idle(fpc->irq_wait, !READ_ONCE(fpc->suspended) ||
+				READ_ONCE(fpc->capture_stop));
+		mutex_lock(&fpc->io_lock);
+	}
 }
 
 /*
@@ -189,8 +216,10 @@ static irqreturn_t fpc1080_interrupt(int irq, void *data)
 static int fpc1080_wait_irq(struct fpc1080 *fpc, u8 *status)
 {
 	/* Navigation waits for a finger for hours: do not poll for the stop */
+	mutex_unlock(&fpc->io_lock);
 	wait_event_interruptible(fpc->irq_wait, READ_ONCE(fpc->irq_seen) ||
 				 READ_ONCE(fpc->capture_stop));
+	fpc1080_io_lock(fpc);
 	if (READ_ONCE(fpc->capture_stop))
 		return -EINTR;
 	if (!READ_ONCE(fpc->irq_seen))
@@ -613,14 +642,17 @@ static void fpc1080_capture_work(struct work_struct *work)
 	struct fpc1080 *fpc = container_of(work, struct fpc1080, capture_work);
 	int ret;
 
+	fpc1080_io_lock(fpc);
 	if (fpc->nav) {
 		ret = fpc1080_navigate(fpc);
+		mutex_unlock(&fpc->io_lock);
 		if (ret != -EINTR)
 			dev_err(&fpc->spi->dev, "navigation failed: %d\n", ret);
 		return;
 	}
 
 	ret = fpc1080_capture(fpc);
+	mutex_unlock(&fpc->io_lock);
 	if (ret && ret != -EINTR)
 		dev_err(&fpc->spi->dev, "capture failed: %d\n", ret);
 	else
@@ -966,6 +998,7 @@ static int fpc1080_probe(struct spi_device *spi)
 	spi_set_drvdata(spi, fpc);
 	mutex_init(&fpc->lock);
 	mutex_init(&fpc->read_lock);
+	mutex_init(&fpc->io_lock);
 	init_waitqueue_head(&fpc->irq_wait);
 	init_waitqueue_head(&fpc->data_wait);
 	INIT_WORK(&fpc->capture_work, fpc1080_capture_work);
@@ -1021,6 +1054,10 @@ static int fpc1080_probe(struct spi_device *spi)
 		ret = fpc->irq;
 		goto err_fifo;
 	}
+
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		goto err_fifo;
 
 	ret = devm_request_irq(dev, fpc->irq, fpc1080_interrupt,
 			       IRQF_TRIGGER_RISING, "fpc1080", fpc);
@@ -1106,6 +1143,49 @@ static void fpc1080_remove(struct spi_device *spi)
 	kfifo_free(&fpc->frames);
 }
 
+static int fpc1080_suspend(struct device *dev)
+{
+	struct fpc1080 *fpc = dev_get_drvdata(dev);
+
+	/* The work lets go of it whenever it waits for the sensor */
+	mutex_lock(&fpc->io_lock);
+	WRITE_ONCE(fpc->suspended, true);
+	mutex_unlock(&fpc->io_lock);
+
+	/* A swipe unlocks the phone, but the ones of navigation can wait */
+	if (device_may_wakeup(dev) && fpc->present &&
+	    !READ_ONCE(fpc->capture_done))
+		fpc->irq_wake = !enable_irq_wake(fpc->irq);
+
+	return 0;
+}
+
+static int fpc1080_resume(struct device *dev)
+{
+	struct fpc1080 *fpc = dev_get_drvdata(dev);
+
+	if (fpc->irq_wake) {
+		disable_irq_wake(fpc->irq);
+		fpc->irq_wake = false;
+
+		/* The line stays up until the work reads the reason */
+		if (gpiod_get_value_cansleep(fpc->irq_gpio)) {
+			pm_wakeup_event(dev, FPC1080_WAKE_MS);
+			WRITE_ONCE(fpc->irq_seen, true);
+		}
+	}
+
+	mutex_lock(&fpc->io_lock);
+	WRITE_ONCE(fpc->suspended, false);
+	mutex_unlock(&fpc->io_lock);
+	wake_up(&fpc->irq_wait);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(fpc1080_pm_ops, fpc1080_suspend,
+				fpc1080_resume);
+
 static const struct of_device_id fpc1080_of_match[] = {
 	{ .compatible = "fpc,fpc1080" },
 	{ }
@@ -1123,6 +1203,7 @@ static struct spi_driver fpc1080_driver = {
 		.name = "fpc1080",
 		.of_match_table = fpc1080_of_match,
 		.dev_groups = fpc1080_groups,
+		.pm = pm_sleep_ptr(&fpc1080_pm_ops),
 	},
 	.probe = fpc1080_probe,
 	.remove = fpc1080_remove,
