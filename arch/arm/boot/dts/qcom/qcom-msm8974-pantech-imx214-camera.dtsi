@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * The camera on the back of the Pantech VEGA Iron 2 (ef63): an IMX214 in a
- * RUMBA SA module, with its OIS, actuator and EEPROM, as in
- * msm8974-camera-sensor-ef63.dtsi of the vendor kernel.
+ * The camera on the back of the Pantech VEGA Iron 2 (EF63) and VEGA Pop-up
+ * Note (EF65): an IMX214 in a RUMBA SA module, with its OIS, actuator and
+ * EEPROM, as in msm8974-camera-sensor-ef63.dtsi and -ef65.dtsi of the vendor
+ * kernel. The board has the GPIOs.
  */
 
 #include "qcom-msm8974-pantech-camera.dtsi"
@@ -52,8 +53,7 @@
 		qcom,cam-vreg-max-voltage = <0 2850000>;
 		qcom,cam-vreg-op-mode = <0 80000>;
 		qcom,gpio-no-mux = <0>;
-		gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>,
-			<&tlmm 90 GPIO_ACTIVE_HIGH>;
+		/* gpios: the AVDD switch, the reset */
 		qcom,avdd-en = <0>;
 		qcom,gpio-reset = <1>;
 		qcom,gpio-req-tbl-num = <0 1>;
@@ -74,7 +74,7 @@
 		clock-names = "cam_src_clk", "cam_clk";
 	};
 
-	qcom,camera@20 {
+	camera0: qcom,camera@20 {
 		compatible = "qcom,imx214";
 		reg = <0x20>;
 		qcom,slave-id = <0x20 0x0016 0x0214>;
@@ -95,10 +95,7 @@
 		qcom,cam-vreg-max-voltage = <2850000 0 2850000>;
 		qcom,cam-vreg-op-mode = <80000 0 80000>;
 		qcom,gpio-no-mux = <0>;
-		gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>,
-			<&tlmm 57 GPIO_ACTIVE_HIGH>,
-			<&tlmm 81 GPIO_ACTIVE_HIGH>,
-			<&tlmm 58 GPIO_ACTIVE_HIGH>;
+		/* gpios: the reset, the SVDD0, SVDD1 and AVDD switches */
 		qcom,gpio-reset = <0>;
 		qcom,svdd0-en = <1>;
 		qcom,svdd1-en = <2>;

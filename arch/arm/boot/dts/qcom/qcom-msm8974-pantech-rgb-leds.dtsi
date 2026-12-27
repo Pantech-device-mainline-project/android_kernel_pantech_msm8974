@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * The LEDs of the Pantech VEGA Iron 2 (EF63): the RGB indicator on the
- * LPG of the PM8941.
+ * The RGB indicator of the Pantech VEGA Iron 2 (EF63) and VEGA Pop-up Note
+ * (EF65), on the LPG of the PM8941.
  *
  * Copyright (c) 2026, hiru <rlawoehd187@naver.com>
  */

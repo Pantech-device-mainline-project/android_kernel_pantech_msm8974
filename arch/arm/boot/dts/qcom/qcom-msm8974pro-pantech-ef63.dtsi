@@ -181,11 +181,23 @@
 
 #include "qcom-msm8974pro-pantech-ef63-panel.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-battery.dtsi"
-#include "qcom-msm8974pro-pantech-ef63-leds.dtsi"
+#include "qcom-msm8974-pantech-rgb-leds.dtsi"
 #include "qcom-msm8974-pantech-audio.dtsi"
-#include "qcom-msm8974pro-pantech-ef63-camera.dtsi"
+#include "qcom-msm8974-pantech-imx214-camera.dtsi"
 #include "qcom-msm8974pro-pantech-ef63-dmb.dtsi"
 #include "qcom-msm8974-pantech-nfc.dtsi"
+
+&camera0 {
+	gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>,
+		<&tlmm 57 GPIO_ACTIVE_HIGH>,
+		<&tlmm 81 GPIO_ACTIVE_HIGH>,
+		<&tlmm 58 GPIO_ACTIVE_HIGH>;
+};
+
+&eeprom0 {
+	gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>,
+		<&tlmm 90 GPIO_ACTIVE_HIGH>;
+};
 
 &sound {
 	model = "ef63-taiko";
