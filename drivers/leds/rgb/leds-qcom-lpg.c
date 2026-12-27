@@ -227,6 +227,7 @@ struct lpg {
 	struct delayed_work rainbow_work;
 	struct lpg_led *rainbow_leds[3];
 	unsigned int rainbow_hue;
+	u32 rainbow_weight[3];
 	bool rainbow;
 
 	unsigned int num_channels;
@@ -991,8 +992,11 @@ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
 #define LPG_RAINBOW_STEP	8
 #define LPG_RAINBOW_PERIOD_MS	20
 
-/* The weights of red, green and blue, in percent, that make the mix white */
-static const unsigned int lpg_rainbow_weight[3] = { 43, 100, 93 };
+/*
+ * The weights of red, green and blue, in percent, that make the mix white,
+ * unless the board has its own
+ */
+static const u32 lpg_rainbow_weight[3] = { 43, 100, 93 };
 
 static void lpg_rainbow_set(struct lpg *lpg, const unsigned int rgb[3])
 {
@@ -1002,7 +1006,7 @@ static void lpg_rainbow_set(struct lpg *lpg, const unsigned int rgb[3])
 
 	for (i = 0; i < 3; i++) {
 		led = lpg->rainbow_leds[i];
-		info.brightness = rgb[i] * lpg_rainbow_weight[i] / 100 *
+		info.brightness = rgb[i] * lpg->rainbow_weight[i] / 100 *
 				  led->cdev.max_brightness / 255;
 		lpg_brightness_set(led, &led->cdev, &info);
 	}
@@ -1086,6 +1090,14 @@ static int lpg_rainbow_start(struct lpg *lpg)
 				 (const char *[]){ "red", "green", "blue" }[i]);
 			return 0;
 		}
+
+	if (device_property_read_u32_array(lpg->dev,
+					   "pantech,boot-rainbow-weights",
+					   lpg->rainbow_weight, 3))
+		memcpy(lpg->rainbow_weight, lpg_rainbow_weight,
+		       sizeof(lpg_rainbow_weight));
+	for (i = 0; i < 3; i++)
+		lpg->rainbow_weight[i] = min(lpg->rainbow_weight[i], 100U);
 
 	INIT_DELAYED_WORK(&lpg->rainbow_work, lpg_rainbow_work);
 	lpg->rainbow = true;
