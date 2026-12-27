@@ -389,6 +389,7 @@ struct bam_chan {
 	/* fifo storage */
 	struct bam_desc_hw *fifo_virt;
 	dma_addr_t fifo_phys;
+	bool in_use;			/* counted in active_channels */
 
 	/* fifo markers */
 	unsigned short head;		/* start of active descriptor entries */
@@ -607,18 +608,23 @@ static int bam_alloc_chan(struct dma_chan *chan)
 	struct bam_chan *bchan = to_bam_chan(chan);
 	struct bam_device *bdev = bchan->bdev;
 
-	if (bchan->fifo_virt)
+	if (bchan->in_use)
 		return 0;
 
-	/* allocate FIFO descriptor space, but only if necessary */
-	bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
-					&bchan->fifo_phys, GFP_KERNEL);
+	/*
+	 * Kept until the device goes: a client may ask for its channel again
+	 * from a task that is being killed, which gets no CMA memory.
+	 */
+	if (!bchan->fifo_virt)
+		bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
+						&bchan->fifo_phys, GFP_KERNEL);
 
 	if (!bchan->fifo_virt) {
 		dev_err(bdev->dev, "Failed to allocate desc fifo\n");
 		return -ENOMEM;
 	}
 
+	bchan->in_use = true;
 	if (bdev->active_channels++ == 0) {
 		/* A client only asks for a channel once the remote side is up */
 		if (bdev->remote_down) {
@@ -642,7 +648,7 @@ static int bam_alloc_chan(struct dma_chan *chan)
  * bam_free_chan - Frees dma resources associated with specific channel
  * @chan: specified channel
  *
- * Free the allocated fifo descriptor memory and channel resources
+ * Free the channel resources, the fifo descriptor memory stays
  *
  */
 static void bam_free_chan(struct dma_chan *chan)
@@ -666,9 +672,7 @@ static void bam_free_chan(struct dma_chan *chan)
 	scoped_guard(spinlock_irqsave, &bchan->vc.lock)
 		bam_reset_channel(bchan);
 
-	dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
-		    bchan->fifo_phys);
-	bchan->fifo_virt = NULL;
+	bchan->in_use = false;
 
 	if (READ_ONCE(bdev->remote_down)) {
 		if (--bdev->active_channels == 0 && bdev->controlled_remotely) {
