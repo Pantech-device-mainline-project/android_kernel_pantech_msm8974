@@ -726,8 +726,9 @@ static int cpp_init_hardware(struct cpp_device *cpp_dev)
 	atomic_set(&cpp_dev->irq_cnt, 0);
 	msm_cpp_create_buff_queue(cpp_dev, MSM_CPP_MAX_BUFF_QUEUE);
 	if (cpp_dev->is_firmware_loaded == 1) {
+		/* the last close cut the power, and the firmware went with it */
 		disable_irq(cpp_dev->irq->start);
-		cpp_load_fw(cpp_dev, NULL);
+		cpp_load_fw(cpp_dev, cpp_dev->fw_name_bin);
 		enable_irq(cpp_dev->irq->start);
 		msm_camera_io_w_mb(0x7C8, cpp_dev->base +
 			MSM_CPP_MICRO_IRQGEN_MASK);
@@ -795,9 +796,9 @@ static void cpp_load_fw(struct cpp_device *cpp_dev, char *fw_name_bin)
 			dev_err(dev,
 				"Fail to loc blob %s from dev %pK, Error: %d\n",
 				fw_name_bin, dev, rc);
+			return;
 		}
-		if (NULL != fw)
-			ptr_bin = (uint32_t *)fw->data;
+		ptr_bin = (uint32_t *)fw->data;
 
 		msm_camera_io_w(0x1, cpp_dev->base +
 					 MSM_CPP_MICRO_BOOT_START);
@@ -810,14 +811,12 @@ static void cpp_load_fw(struct cpp_device *cpp_dev, char *fw_name_bin)
 		msm_cpp_write(fw->size, cpp_dev->base);
 		msm_cpp_write(MSM_CPP_START_ADDRESS, cpp_dev->base);
 
-		if (ptr_bin) {
-			for (i = 0; i < fw->size/4; i++) {
-				msm_cpp_write(*ptr_bin, cpp_dev->base);
-				ptr_bin++;
-			}
+		for (i = 0; i < fw->size/4; i++) {
+			msm_cpp_write(*ptr_bin, cpp_dev->base);
+			ptr_bin++;
 		}
-		if (fw)
-			release_firmware(fw);
+		release_firmware(fw);
+		msm_camera_io_w_mb(0x0, cpp_dev->cpp_hw_base + 0xC);
 		msm_cpp_poll(cpp_dev->base, MSM_CPP_MSG_ID_OK);
 		msm_cpp_poll(cpp_dev->base, MSM_CPP_MSG_ID_CMD);
 	}
@@ -858,6 +857,7 @@ static void cpp_load_fw(struct cpp_device *cpp_dev, char *fw_name_bin)
 static int cpp_open_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	uint32_t i;
+	int rc;
 	struct cpp_device *cpp_dev = v4l2_get_subdevdata(sd);
 	CPP_DBG("E\n");
 
@@ -882,6 +882,16 @@ static int cpp_open_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	}
 
 	CPP_DBG("open %d %pK\n", i, &fh->vfh);
+	/* An attached context keeps the SMMU on, so only while it is in use */
+	if (cpp_dev->cpp_open_cnt == 0) {
+		rc = iommu_attach_device(cpp_dev->domain, cpp_dev->iommu_ctx);
+		if (rc) {
+			cpp_dev->cpp_subscribe_list[i].active = 0;
+			cpp_dev->cpp_subscribe_list[i].vfh = NULL;
+			mutex_unlock(&cpp_dev->mutex);
+			return rc;
+		}
+	}
 	cpp_dev->cpp_open_cnt++;
 	if (cpp_dev->cpp_open_cnt == 1) {
 		cpp_init_hardware(cpp_dev);
@@ -1018,6 +1028,7 @@ static int cpp_close_node(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 		msm_camera_io_w(0x0, cpp_dev->base + MSM_CPP_MICRO_CLKEN_CTL);
 		cpp_deinit_mem(cpp_dev);
 		cpp_release_hardware(cpp_dev);
+		iommu_detach_device(cpp_dev->domain, cpp_dev->iommu_ctx);
 		cpp_dev->state = CPP_STATE_OFF;
 	}
 
@@ -2049,7 +2060,6 @@ static int __devinit cpp_probe(struct platform_device *pdev)
 		msm_sd_unregister(&cpp_dev->msm_sd);
 		goto ERROR3;
 	}
-	iommu_attach_device(cpp_dev->domain, cpp_dev->iommu_ctx);
 
 	msm_camera_io_w(0x0, cpp_dev->base +
 					   MSM_CPP_MICRO_IRQGEN_MASK);
@@ -2107,7 +2117,6 @@ static int cpp_device_remove(struct platform_device *dev)
 		return 0;
 	}
 
-	iommu_detach_device(cpp_dev->domain, cpp_dev->iommu_ctx);
 	msm_sd_unregister(&cpp_dev->msm_sd);
 	release_mem_region(cpp_dev->mem->start, resource_size(cpp_dev->mem));
 	release_mem_region(cpp_dev->vbif_mem->start,
