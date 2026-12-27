@@ -856,8 +856,9 @@ int wcn36xx_smd_start_hw_scan(struct wcn36xx *wcn, struct ieee80211_vif *vif,
 	INIT_HAL_MSG((*msg_body), WCN36XX_HAL_START_SCAN_OFFLOAD_REQ);
 
 	msg_body->scan_type = WCN36XX_HAL_SCAN_TYPE_ACTIVE;
-	msg_body->min_ch_time = 30;
-	msg_body->max_ch_time = 100;
+	/* The time on a passive channel: longer than a beacon interval */
+	msg_body->min_ch_time = 110;
+	msg_body->max_ch_time = 110;
 	msg_body->scan_hidden = 1;
 	memcpy(msg_body->mac, vif->addr, ETH_ALEN);
 	msg_body->bss_type = vif_priv->bss_type;
