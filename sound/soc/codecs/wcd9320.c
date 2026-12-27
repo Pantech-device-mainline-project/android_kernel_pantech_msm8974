@@ -243,6 +243,7 @@ struct wcd9320_codec {
 	struct gpio_desc *reset_gpio;
 	bool clk_block_on;
 	struct regulator_bulk_data supplies[WCD9320_MAX_SUPPLY];
+	struct regulator *spkdrv;	/* NULL when on the battery */
 
 	unsigned int rx_port_value[WCD9320_RX_MAX];
 	unsigned int tx_port_value;
@@ -1086,9 +1087,23 @@ static int taiko_spk_dac_event(struct snd_soc_dapm_widget *w,
 	return 0;
 }
 
+/* The supply of the class-D speaker driver, on boards that switch it */
 static int taiko_codec_enable_vdd_spkr(struct snd_soc_dapm_widget *w,
 	struct snd_kcontrol *kcontrol, int event)
 {
+	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
+	struct wcd9320_codec *wcd = dev_get_drvdata(comp->dev);
+
+	if (!wcd->spkdrv)
+		return 0;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		return regulator_enable(wcd->spkdrv);
+	case SND_SOC_DAPM_POST_PMD:
+		return regulator_disable(wcd->spkdrv);
+	}
+
 	return 0;
 }
 
@@ -4780,6 +4795,14 @@ static int wcd9320_parse_dt(struct wcd9320_codec *wcd)
 	ret = devm_regulator_bulk_get(dev, WCD9320_MAX_SUPPLY, wcd->supplies);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get supplies\n");
+
+	wcd->spkdrv = devm_regulator_get_optional(dev, "vdd-spkdrv");
+	if (IS_ERR(wcd->spkdrv)) {
+		if (PTR_ERR(wcd->spkdrv) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(wcd->spkdrv),
+					     "Failed to get the speaker supply\n");
+		wcd->spkdrv = NULL;
+	}
 
 	return 0;
 }
