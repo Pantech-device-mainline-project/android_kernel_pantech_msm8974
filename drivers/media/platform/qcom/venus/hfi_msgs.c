@@ -589,6 +589,22 @@ static void hfi_session_ftb_done(struct venus_core *core,
 		else if (pkt->stream_id == 1)
 			buffer_type = HFI_BUFFER_OUTPUT2;
 
+		/*
+		 * The 1xx firmware tells the visible part along with the
+		 * frames only, not with the change of the sequence.
+		 */
+		if (IS_V1(core) && filled_len &&
+		    pkt->frame_width && pkt->frame_height &&
+		    pkt->start_x_coord < inst->width &&
+		    pkt->start_y_coord < inst->height &&
+		    pkt->frame_width <= inst->width - pkt->start_x_coord &&
+		    pkt->frame_height <= inst->height - pkt->start_y_coord) {
+			inst->crop.left = pkt->start_x_coord;
+			inst->crop.top = pkt->start_y_coord;
+			inst->crop.width = pkt->frame_width;
+			inst->crop.height = pkt->frame_height;
+		}
+
 		error = pkt->error_type;
 	} else {
 		error = HFI_ERR_SESSION_INVALID_PARAMETER;
