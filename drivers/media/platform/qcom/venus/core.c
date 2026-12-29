@@ -524,9 +524,13 @@ static int venus_probe(struct platform_device *pdev)
 	if (IS_ERR(core->video_path))
 		return PTR_ERR(core->video_path);
 
-	core->cpucfg_path = devm_of_icc_get(dev, "cpu-cfg");
-	if (IS_ERR(core->cpucfg_path))
-		return PTR_ERR(core->cpucfg_path);
+	/* MSM8974 votes for the memory alone */
+	if (of_property_match_string(dev->of_node, "interconnect-names",
+				     "cpu-cfg") >= 0) {
+		core->cpucfg_path = devm_of_icc_get(dev, "cpu-cfg");
+		if (IS_ERR(core->cpucfg_path))
+			return PTR_ERR(core->cpucfg_path);
+	}
 
 	core->irq = platform_get_irq(pdev, 0);
 	if (core->irq < 0)
@@ -813,6 +817,24 @@ static const struct freq_tbl msm8974_freq_table[] = {
 	{  244800, 133330000 },	/* 1920x1088 @ 30 */
 };
 
+static const struct bw_tbl msm8974_bw_table_enc[] = {
+	{  979200, 4680000, 0, 1404000, 0 },	/* 3840x2160 @ 30 */
+	{  783360, 2576000, 0,  967000, 0 },
+	{  489600, 1608000, 0,  604000, 0 },	/* 1920x1088 @ 60 */
+	{  244800,  804000, 0,  302000, 0 },	/* 1920x1088 @ 30 */
+	{  110400,  364000, 0,  302000, 0 },
+	{   36000,  120000, 0,  302000, 0 },
+};
+
+static const struct bw_tbl msm8974_bw_table_dec[] = {
+	{  979200, 4048000, 0, 1600000, 0 },	/* 3840x2160 @ 30 */
+	{  783360, 3240000, 0, 1600000, 0 },
+	{  489600, 2024000, 0, 1600000, 0 },	/* 1920x1088 @ 60 */
+	{  244800, 1012000, 0, 1600000, 0 },	/* 1920x1088 @ 30 */
+	{  110400,  536000, 0, 1600000, 0 },
+	{   36000,  208000, 0,  303000, 0 },
+};
+
 static const struct reg_val msm8974_reg_preset[] = {
 	{ 0x80004, 0x00000001 },
 	{ 0x80070, 0x00011fff },
@@ -832,6 +854,10 @@ static const struct venus_resources msm8974_res = {
 	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
 	.reg_tbl = msm8974_reg_preset,
 	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
+	.bw_tbl_enc = msm8974_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(msm8974_bw_table_enc),
+	.bw_tbl_dec = msm8974_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(msm8974_bw_table_dec),
 	.clks = { "core", "iface", "bus", "mem" },
 	.clks_num = 4,
 	.max_load = 1036800,
