@@ -151,6 +151,7 @@
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF59 */
 &fuel_gauge {
 	maxim,rcomp = /bits/ 8 <0x6a>;
+	maxim,soc-range = <690 9830>;
 };
 
 &lp5523 {

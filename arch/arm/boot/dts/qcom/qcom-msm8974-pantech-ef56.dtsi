@@ -283,6 +283,7 @@
 /* The vendor OEM_BATTERY_STD_RCOMP of the EF56 */
 &fuel_gauge {
 	maxim,rcomp = /bits/ 8 <0x63>;
+	maxim,soc-range = <700 9600>;
 };
 
 &mdss_dsi0_phy {
