@@ -138,6 +138,13 @@ int hfi_core_trigger_ssr(struct venus_core *core, u32 type)
 	return core->ops->core_trigger_ssr(core, type);
 }
 
+/* The sessions are gone with the firmware that had them, also once it is back */
+static bool hfi_session_lost(struct venus_inst *inst)
+{
+	return test_bit(0, &inst->core->sys_error) ||
+	       inst->fw_crashes != inst->core->fw_crashes;
+}
+
 static int wait_session_msg(struct venus_inst *inst)
 {
 	int ret;
@@ -209,6 +216,7 @@ int hfi_session_init(struct venus_inst *inst, u32 pixfmt)
 	if (inst->state != INST_UNINIT)
 		return -EALREADY;
 
+	inst->fw_crashes = core->fw_crashes;
 	inst->hfi_codec = to_codec_type(pixfmt);
 	reinit_completion(&inst->done);
 
@@ -249,7 +257,7 @@ int hfi_session_deinit(struct venus_inst *inst)
 	if (inst->state < INST_INIT)
 		return -EINVAL;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		goto done;
 
 	reinit_completion(&inst->done);
@@ -274,7 +282,7 @@ int hfi_session_start(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state != INST_LOAD_RESOURCES)
@@ -301,7 +309,7 @@ int hfi_session_stop(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state != INST_START)
@@ -327,7 +335,7 @@ int hfi_session_continue(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (core->res->hfi_version == HFI_VERSION_1XX)
@@ -342,7 +350,7 @@ int hfi_session_abort(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -367,7 +375,7 @@ int hfi_session_load_res(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state != INST_INIT)
@@ -393,7 +401,7 @@ int hfi_session_unload_res(struct venus_inst *inst)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state != INST_STOP)
@@ -420,7 +428,7 @@ int hfi_session_flush(struct venus_inst *inst, u32 type, bool block)
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -443,7 +451,7 @@ int hfi_session_set_buffers(struct venus_inst *inst, struct hfi_buffer_desc *bd)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	return ops->session_set_buffers(inst, bd);
@@ -455,7 +463,7 @@ int hfi_session_unset_buffers(struct venus_inst *inst,
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	reinit_completion(&inst->done);
@@ -480,7 +488,7 @@ int hfi_session_get_property(struct venus_inst *inst, u32 ptype,
 	const struct hfi_ops *ops = inst->core->ops;
 	int ret;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state < INST_INIT || inst->state >= INST_STOP)
@@ -506,7 +514,7 @@ int hfi_session_set_property(struct venus_inst *inst, u32 ptype, void *pdata)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (inst->state < INST_INIT || inst->state >= INST_STOP)
@@ -520,7 +528,7 @@ int hfi_session_process_buf(struct venus_inst *inst, struct hfi_frame_data *fd)
 {
 	const struct hfi_ops *ops = inst->core->ops;
 
-	if (test_bit(0, &inst->core->sys_error))
+	if (hfi_session_lost(inst))
 		return -EIO;
 
 	if (fd->buffer_type == HFI_BUFFER_INPUT)

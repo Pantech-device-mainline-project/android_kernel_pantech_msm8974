@@ -76,6 +76,7 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	mutex_lock(&core->lock);
 	set_bit(0, &core->sys_error);
 	set_bit(0, &core->dump_core);
+	core->fw_crashes++;
 	list_for_each_entry(inst, &core->instances, list)
 		if (inst->ops->event_notify)
 			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);

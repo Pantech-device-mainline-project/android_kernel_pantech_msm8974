@@ -176,6 +176,7 @@ struct venus_format {
  * @error:	an error returned during last HFI sync operations
  * @sys_error:	an error flag that signal system error event
  * @sys_err_done: a waitqueue to wait for system error recovery end
+ * @fw_crashes:	how many times the firmware went down with a system error
  * @core_ops:	the core operations
  * @pm_ops:	a pointer to pm operations
  * @pm_lock:	a lock for PM operations
@@ -240,6 +241,7 @@ struct venus_core {
 	unsigned int error;
 	unsigned long sys_error;
 	wait_queue_head_t sys_err_done;
+	unsigned int fw_crashes;
 	const struct hfi_core_ops *core_ops;
 	const struct venus_pm_ops *pm_ops;
 	struct mutex pm_lock;
@@ -457,6 +459,7 @@ enum venus_inst_modes {
  * @done:	a completion for sync HFI operation
  * @error:	an error returned during last HFI sync operation
  * @session_error:	a flag rised by HFI interface in case of session error
+ * @fw_crashes:	@fw_crashes of the core when the session was opened
  * @ops:		HFI operations
  * @session_type:	the type of the session (decoder or encoder)
  * @hprop:	a union used as a holder by get property
@@ -539,6 +542,7 @@ struct venus_inst {
 	struct completion done;
 	unsigned int error;
 	bool session_error;
+	unsigned int fw_crashes;
 	const struct hfi_inst_ops *ops;
 	u32 session_type;
 	union hfi_get_property hprop;
