@@ -52,6 +52,17 @@ properties:
       max17040,41 have 2 byte rcomp, default to 0x97 0x00.
       All other devices have one byte rcomp, default to 0x97.
 
+  maxim,soc-range:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    items:
+      - description: state of charge of an empty battery
+      - description: state of charge of a full battery
+    maximum: 10000
+    default: [0, 10000]
+    description: |
+      The part of the reported state of charge the battery uses in the device, in 0.01 %.
+      The capacity goes from 0 to 100 % within it.
+
   interrupts:
     maxItems: 1
 
