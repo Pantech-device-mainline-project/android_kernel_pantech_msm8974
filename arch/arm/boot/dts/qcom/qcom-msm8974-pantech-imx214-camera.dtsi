@@ -8,6 +8,31 @@
 
 #include "qcom-msm8974-pantech-camera.dtsi"
 
+/ {
+	/*
+	 * 4K at 30 fps with a 1080p preview takes all the time the CPP has at
+	 * 320 MHz, the most the vendor kernel sets. Go beyond that for it.
+	 */
+	cpp_opp_table: opp-table-cpp {
+		compatible = "operating-points-v2";
+
+		cpp_opp_320000000: opp-320000000 {
+			opp-hz = /bits/ 64 <320000000>;
+			required-opps = <&rpmpd_opp_nom>;
+		};
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+		};
+	};
+};
+
+&camera_cpp {
+	power-domains = <&rpmpd MSM8974_VDDCX>;
+	operating-points-v2 = <&cpp_opp_table>;
+};
+
 &camera_cci {
 	/* OIS of the RUMBA SA module, behind the actuator address */
 	qcom,ois@48 {

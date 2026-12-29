@@ -384,7 +384,7 @@
 			      "camss_top_ahb_clk";
 	};
 
-	qcom,cpp@fda04000 {
+	camera_cpp: qcom,cpp@fda04000 {
 		cell-index = <0>;
 		compatible = "qcom,cpp";
 		reg = <0xfda04000 0x100>,
