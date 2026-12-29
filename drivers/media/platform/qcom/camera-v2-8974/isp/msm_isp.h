@@ -301,6 +301,7 @@ struct msm_vfe_axi_shared_data {
 	uint32_t free_wm[MAX_NUM_WM];
 	uint32_t wm_image_size[MAX_NUM_WM];
 	enum msm_wm_ub_cfg_type wm_ub_cfg_policy;
+	uint32_t rdi_overflow_wms;
 	uint8_t num_used_wm;
 	uint8_t num_active_stream;
 	struct msm_vfe_axi_composite_info

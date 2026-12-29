@@ -496,6 +496,50 @@ static void msm_vfe40_process_error_status(struct vfe_device *vfe_dev)
 		pr_err("%s: status skin bhist bus overflow\n", __func__);
 }
 
+static void msm_vfe40_axi_reload_wm(
+	struct vfe_device *vfe_dev, uint32_t reload_mask);
+static void msm_vfe40_axi_enable_wm(struct vfe_device *vfe_dev,
+	uint8_t wm_idx, uint8_t enable);
+
+/*
+ * The write master of an RDI stream does not get over an overflow: it takes no
+ * more data and overflows again with each line, so that the interrupts take a
+ * CPU. Turn it off at the first one and on again between two frames. That
+ * costs the frame only.
+ */
+static void msm_vfe40_recover_rdi_wms(struct vfe_device *vfe_dev,
+	uint32_t irq_status0, uint32_t irq_status1)
+{
+	struct msm_vfe_axi_shared_data *axi_data = &vfe_dev->axi_data;
+	uint32_t overflow = (irq_status1 >> 9) & 0x7F, rdi_wms = 0;
+	int i;
+
+	for (i = 0; i < MAX_NUM_STREAM; i++)
+		if (axi_data->stream_info[i].stream_src >= RDI_INTF_0 &&
+			axi_data->stream_info[i].state == ACTIVE)
+			rdi_wms |= 1 << axi_data->stream_info[i].wm[0];
+	/* hw_info is not there yet at the reset when the node is opened */
+	if (!rdi_wms)
+		return;
+
+	overflow &= rdi_wms & ~axi_data->rdi_overflow_wms;
+	for (i = 0; i < axi_data->hw_info->num_wm; i++)
+		if (overflow & (1 << i))
+			msm_vfe40_axi_enable_wm(vfe_dev, i, 0);
+	axi_data->rdi_overflow_wms |= overflow;
+
+	/* End of frame */
+	rdi_wms &= axi_data->rdi_overflow_wms;
+	if (!rdi_wms || overflow || !(irq_status0 & (1 << 1)))
+		return;
+	for (i = 0; i < axi_data->hw_info->num_wm; i++)
+		if (rdi_wms & (1 << i))
+			msm_vfe40_axi_enable_wm(vfe_dev, i, 1);
+	msm_vfe40_axi_reload_wm(vfe_dev, rdi_wms);
+	vfe_dev->hw_info->vfe_ops.core_ops.reg_update(vfe_dev);
+	axi_data->rdi_overflow_wms = 0;
+}
+
 static void msm_vfe40_read_irq_status(struct vfe_device *vfe_dev,
 	uint32_t *irq_status0, uint32_t *irq_status1)
 {
@@ -520,6 +564,7 @@ static void msm_vfe40_read_irq_status(struct vfe_device *vfe_dev,
 		vfe_dev->error_info.violation_status |=
 		msm_camera_io_r(vfe_dev->vfe_base + 0x48);
 
+	msm_vfe40_recover_rdi_wms(vfe_dev, *irq_status0, *irq_status1);
 }
 
 static void msm_vfe40_process_reg_update(struct vfe_device *vfe_dev,
@@ -991,22 +1036,48 @@ static void msm_vfe40_cfg_axi_ub_equal_default(
 	}
 }
 
+/*
+ * A RAW stream writes whole lines of the sensor through a single write master.
+ * An equal slice holds less than one of those, and the write master never gets
+ * over an overflow. All streams are requested before the first one starts, so
+ * give it the slices of the write masters without a stream too.
+ */
 static void msm_vfe40_cfg_axi_ub_equal_slicing(
 	struct vfe_device *vfe_dev)
 {
 	int i;
-	uint32_t ub_offset = 0;
+	uint32_t ub_offset = 0, ub_size, num_unused = 0, rdi_wms = 0;
 	struct msm_vfe_axi_shared_data *axi_data = &vfe_dev->axi_data;
+
 	for (i = 0; i < axi_data->hw_info->num_wm; i++) {
-		msm_camera_io_w(ub_offset << 16 | (VFE40_EQUAL_SLICE_UB - 1),
+		if (!axi_data->free_wm[i])
+			num_unused++;
+		else if (axi_data->stream_info[axi_data->free_wm[i] & 0xFF].
+			stream_src >= RDI_INTF_0)
+			rdi_wms |= 1 << i;
+	}
+
+	for (i = 0; i < axi_data->hw_info->num_wm; i++) {
+		ub_size = VFE40_EQUAL_SLICE_UB;
+		if (rdi_wms & (1 << i)) {
+			ub_size += num_unused * VFE40_EQUAL_SLICE_UB /
+				hweight32(rdi_wms);
+		} else if (rdi_wms && !axi_data->free_wm[i]) {
+			msm_camera_io_w(0,
+				vfe_dev->vfe_base + VFE40_WM_BASE(i) + 0x10);
+			continue;
+		}
+		msm_camera_io_w(ub_offset << 16 | (ub_size - 1),
 			vfe_dev->vfe_base + VFE40_WM_BASE(i) + 0x10);
-		ub_offset += VFE40_EQUAL_SLICE_UB;
+		ub_offset += ub_size;
 	}
 }
 
 static void msm_vfe40_cfg_axi_ub(struct vfe_device *vfe_dev)
 {
 	struct msm_vfe_axi_shared_data *axi_data = &vfe_dev->axi_data;
+
+	axi_data->rdi_overflow_wms = 0;
 	axi_data->wm_ub_cfg_policy = MSM_WM_UB_EQUAL_SLICING;
 	if (axi_data->wm_ub_cfg_policy == MSM_WM_UB_EQUAL_SLICING)
 		msm_vfe40_cfg_axi_ub_equal_slicing(vfe_dev);
@@ -1024,10 +1095,13 @@ static void msm_vfe40_update_ping_pong_addr(
 
 static long msm_vfe40_axi_halt(struct vfe_device *vfe_dev)
 {
-	uint32_t halt_mask;
-	halt_mask = msm_camera_io_r(vfe_dev->vfe_base + 0x2C);
-	halt_mask |= (1 << 8);
-	msm_camera_io_w_mb(halt_mask, vfe_dev->vfe_base + 0x2C);
+	/*
+	 * An RDI stream may still take data, and overflows all the time with
+	 * the bus halted. Leave only the interrupts for the reset and the halt
+	 * on: a reset or the end of the session follows.
+	 */
+	msm_camera_io_w(1U << 31, vfe_dev->vfe_base + 0x28);
+	msm_camera_io_w_mb(1 << 8, vfe_dev->vfe_base + 0x2C);
 	init_completion(&vfe_dev->halt_complete);
 	msm_camera_io_w_mb(0x1, vfe_dev->vfe_base + 0x2C0);
 	/*
