@@ -14,6 +14,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/pm_domain.h>
@@ -858,8 +859,9 @@ static const struct venus_resources msm8974_res = {
 	.bw_tbl_enc_size = ARRAY_SIZE(msm8974_bw_table_enc),
 	.bw_tbl_dec = msm8974_bw_table_dec,
 	.bw_tbl_dec_size = ARRAY_SIZE(msm8974_bw_table_dec),
-	.clks = { "core", "iface", "bus", "mem" },
-	.clks_num = 4,
+	.clks = { "core", "iface", "bus", "mem", "ocmemnoc" },
+	.clks_num = 5,
+	.ocmem_size = SZ_512K,
 	.max_load = 1036800,
 	.hfi_version = HFI_VERSION_1XX,
 	.vmem_id = VIDC_RESOURCE_NONE,

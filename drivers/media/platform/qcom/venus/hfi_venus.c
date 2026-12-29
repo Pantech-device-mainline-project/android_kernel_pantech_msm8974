@@ -11,6 +11,7 @@
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <soc/qcom/ocmem.h>
 
 #include "core.h"
 #include "hfi_cmds.h"
@@ -122,6 +123,8 @@ struct venus_hfi_device {
 	struct mutex lock;
 	struct completion pwr_collapse_prep;
 	struct completion release_resource;
+	struct ocmem *ocmem;
+	struct ocmem_buf *ocmem_buf;
 	struct mem_desc ifaceq_table;
 	struct mem_desc sfr;
 	struct iface_queue queues[IFACEQ_NUM];
@@ -672,6 +675,66 @@ static int venus_power_off(struct venus_hfi_device *hdev)
 	return 0;
 }
 
+/*
+ * Lend the on-chip memory to the firmware, which is slower without it. The
+ * firmware forgets about it when it loses power.
+ */
+static void venus_set_ocmem(struct venus_hfi_device *hdev)
+{
+	struct device *dev = hdev->core->dev;
+	u8 packet[IFACEQ_VAR_SMALL_PKT_SIZE];
+	struct ocmem_buf *buf = hdev->ocmem_buf;
+	int ret;
+
+	if (!hdev->ocmem)
+		return;
+
+	if (!buf) {
+		buf = ocmem_allocate(hdev->ocmem, OCMEM_VIDEO,
+				     hdev->core->res->ocmem_size);
+		if (IS_ERR(buf)) {
+			dev_warn(dev, "no OCMEM (%ld)\n", PTR_ERR(buf));
+			return;
+		}
+		hdev->ocmem_buf = buf;
+	}
+
+	ret = pkt_sys_set_resource((void *)packet, VIDC_RESOURCE_OCMEM,
+				   buf->len, buf->addr, hdev);
+	if (!ret)
+		ret = venus_iface_cmdq_write_nolock(hdev, packet, false);
+	if (ret)
+		dev_warn(dev, "failed to set the OCMEM (%d)\n", ret);
+}
+
+static int venus_unset_ocmem(struct venus_hfi_device *hdev)
+{
+	unsigned long timeout = msecs_to_jiffies(venus_hw_rsp_timeout);
+	struct hfi_sys_release_resource_pkt pkt;
+	int ret;
+
+	if (!hdev->ocmem_buf)
+		return 0;
+
+	reinit_completion(&hdev->release_resource);
+
+	ret = pkt_sys_unset_resource(&pkt, VIDC_RESOURCE_OCMEM, 0, hdev);
+	if (ret)
+		return ret;
+
+	ret = venus_iface_cmdq_write(hdev, &pkt, false);
+	if (ret)
+		return ret;
+
+	if (!wait_for_completion_timeout(&hdev->release_resource, timeout))
+		return -ETIMEDOUT;
+
+	ocmem_free(hdev->ocmem, OCMEM_VIDEO, hdev->ocmem_buf);
+	hdev->ocmem_buf = NULL;
+
+	return 0;
+}
+
 static int venus_power_on(struct venus_hfi_device *hdev)
 {
 	int ret;
@@ -1131,6 +1194,9 @@ static irqreturn_t venus_isr_thread(struct venus_core *core)
 						    res->vmem_size,
 						    res->vmem_addr,
 						    hdev);
+			mutex_lock(&hdev->lock);
+			venus_set_ocmem(hdev);
+			mutex_unlock(&hdev->lock);
 			break;
 		case HFI_MSG_SYS_RELEASE_RESOURCE:
 			complete(&hdev->release_resource);
@@ -1491,6 +1557,10 @@ static int venus_resume(struct venus_core *core)
 
 	ret = venus_power_on(hdev);
 
+	/* When the firmware starts anew, this waits for its initialization */
+	if (!ret && core->state == CORE_INIT)
+		venus_set_ocmem(hdev);
+
 unlock:
 	if (!ret)
 		hdev->suspended = false;
@@ -1500,25 +1570,13 @@ unlock:
 	return ret;
 }
 
-static int venus_suspend_1xx(struct venus_core *core)
+static int venus_power_collapse_1xx(struct venus_core *core)
 {
 	struct venus_hfi_device *hdev = to_hfi_priv(core);
 	struct device *dev = core->dev;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
 	u32 ctrl_status;
 	int ret;
-
-	if (!hdev->power_enabled || hdev->suspended)
-		return 0;
-
-	mutex_lock(&hdev->lock);
-	ret = venus_is_valid_state(hdev);
-	mutex_unlock(&hdev->lock);
-
-	if (!ret) {
-		dev_err(dev, "bad state, cannot suspend\n");
-		return -EINVAL;
-	}
 
 	ret = venus_prepare_power_collapse(hdev, true);
 	if (ret) {
@@ -1556,6 +1614,41 @@ static int venus_suspend_1xx(struct venus_core *core)
 	mutex_unlock(&hdev->lock);
 
 	return 0;
+}
+
+static int venus_suspend_1xx(struct venus_core *core)
+{
+	struct venus_hfi_device *hdev = to_hfi_priv(core);
+	struct device *dev = core->dev;
+	int ret;
+
+	if (!hdev->power_enabled || hdev->suspended)
+		return 0;
+
+	mutex_lock(&hdev->lock);
+	ret = venus_is_valid_state(hdev);
+	mutex_unlock(&hdev->lock);
+
+	if (!ret) {
+		dev_err(dev, "bad state, cannot suspend\n");
+		return -EINVAL;
+	}
+
+	ret = venus_unset_ocmem(hdev);
+	if (ret) {
+		dev_err(dev, "failed to get the OCMEM back (%d)\n", ret);
+		return ret;
+	}
+
+	ret = venus_power_collapse_1xx(core);
+	if (ret) {
+		/* The firmware goes on */
+		mutex_lock(&hdev->lock);
+		venus_set_ocmem(hdev);
+		mutex_unlock(&hdev->lock);
+	}
+
+	return ret;
 }
 
 static bool venus_cpu_and_video_core_idle(struct venus_hfi_device *hdev)
@@ -1710,6 +1803,8 @@ void venus_hfi_destroy(struct venus_core *core)
 
 	core->priv = NULL;
 	venus_interface_queues_release(hdev);
+	if (hdev->ocmem_buf)
+		ocmem_free(hdev->ocmem, OCMEM_VIDEO, hdev->ocmem_buf);
 	mutex_destroy(&hdev->lock);
 	kfree(hdev);
 	disable_irq(core->irq);
@@ -1726,6 +1821,15 @@ int venus_hfi_create(struct venus_core *core)
 		return -ENOMEM;
 
 	mutex_init(&hdev->lock);
+	init_completion(&hdev->release_resource);
+
+	if (core->res->ocmem_size) {
+		hdev->ocmem = of_get_ocmem(core->dev);
+		if (IS_ERR(hdev->ocmem)) {
+			ret = PTR_ERR(hdev->ocmem);
+			goto err_kfree;
+		}
+	}
 
 	hdev->core = core;
 	hdev->suspended = true;

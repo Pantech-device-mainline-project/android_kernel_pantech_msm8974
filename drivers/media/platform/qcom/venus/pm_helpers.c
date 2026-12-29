@@ -266,6 +266,15 @@ static int load_scale_bw(struct venus_core *core)
 	return icc_set_bw(core->video_path, total_avg, total_peak);
 }
 
+/*
+ * Half of the rate of the core, rounded up, is what the vendor kernel asks of
+ * the OCMEM NoC for each load.
+ */
+static int ocmem_clk_scale(struct venus_core *core, unsigned long core_freq)
+{
+	return clk_set_rate(core->ocmem_clk, core_freq / 2);
+}
+
 static int load_scale_v1(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
@@ -302,6 +311,12 @@ set_freq:
 	if (ret) {
 		dev_err(dev, "failed to set clock rate %lu (%d)\n",
 			freq, ret);
+		goto exit;
+	}
+
+	ret = ocmem_clk_scale(core, freq);
+	if (ret) {
+		dev_err(dev, "failed to set the OCMEM rate (%d)\n", ret);
 		goto exit;
 	}
 
@@ -347,6 +362,12 @@ static int core_get_v1(struct venus_core *core)
 	ret = core_clks_get(core);
 	if (ret)
 		return ret;
+
+	if (res->ocmem_size) {
+		core->ocmem_clk = devm_clk_get(dev, "mem");
+		if (IS_ERR(core->ocmem_clk))
+			return PTR_ERR(core->ocmem_clk);
+	}
 
 	ret = devm_pm_opp_set_clkname(core->dev, "core");
 	if (ret)
@@ -438,6 +459,10 @@ static int core_power_v1(struct venus_core *core, int on)
 		if (ret)
 			return ret;
 
+		ret = ocmem_clk_scale(core, clk_get_rate(core->clks[0]));
+		if (ret)
+			goto fail_pmdomains;
+
 		ret = core_clks_enable(core);
 		if (ret)
 			goto fail_pmdomains;
@@ -459,6 +484,8 @@ static int core_power_v1(struct venus_core *core, int on)
 			vcodec_clks_disable(core, core->vcodec_clks);
 		}
 		core_clks_disable(core);
+		/* The OCMEM keeps the clock on: let go of its PLL */
+		ocmem_clk_scale(core, 0);
 		vcodec_domains_disable(core);
 	}
 
