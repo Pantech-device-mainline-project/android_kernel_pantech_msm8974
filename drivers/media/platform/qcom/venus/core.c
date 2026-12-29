@@ -652,6 +652,8 @@ err_remove_dynamic_nodes:
 err_core_deinit:
 	hfi_core_deinit(core, false);
 err_venus_shutdown:
+	/* A crash of the firmware may have queued the recovery */
+	cancel_delayed_work_sync(&core->work);
 	venus_shutdown(core);
 err_firmware_deinit:
 	venus_firmware_deinit(core);
