@@ -270,6 +270,9 @@ static struct clk_rcg2 mmss_ahb_clk_src = {
 	},
 };
 
+/* clk_rcg2_ops that raise VDDCX for the rates that need it, see below */
+static struct clk_ops mmcc_cx_rcg2_ops;
+
 static const struct freq_tbl ftbl_mmss_axi_clk_msm8226[] = {
 	F(19200000, P_XO, 1, 0, 0),
 	F(37500000, P_GPLL0, 16, 0, 0),
@@ -434,7 +437,7 @@ static struct clk_rcg2 vfe0_clk_src = {
 		.name = "vfe0_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -447,7 +450,7 @@ static struct clk_rcg2 vfe1_clk_src = {
 		.name = "vfe1_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -511,7 +514,7 @@ static struct clk_rcg2 jpeg0_clk_src = {
 		.name = "jpeg0_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -524,7 +527,7 @@ static struct clk_rcg2 jpeg1_clk_src = {
 		.name = "jpeg1_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -537,7 +540,7 @@ static struct clk_rcg2 jpeg2_clk_src = {
 		.name = "jpeg2_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -597,7 +600,7 @@ static struct clk_rcg2 vcodec0_clk_src = {
 		.name = "vcodec0_clk_src",
 		.parent_data = mmcc_xo_mmpll0_1_3_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_1_3_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -807,7 +810,7 @@ static struct clk_rcg2 cpp_clk_src = {
 		.name = "cpp_clk_src",
 		.parent_data = mmcc_xo_mmpll0_mmpll1_gpll0,
 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_mmpll1_gpll0),
-		.ops = &clk_rcg2_ops,
+		.ops = &mmcc_cx_rcg2_ops,
 	},
 };
 
@@ -2760,6 +2763,142 @@ static void msm8226_clock_override(void)
 	cpp_clk_src.freq_tbl = ftbl_camss_vfe_cpp_clk_msm8226;
 }
 
+/*
+ * The highest rates at nominal VDDCX, as in the vendor clock driver. A faster
+ * clock holds the rail at super turbo while it is on. The MDP clock has an OPP
+ * table for that, all others stay within nominal.
+ */
+struct mmcc_cx_clk {
+	struct clk_rcg2 *rcg;
+	unsigned long nominal;
+	unsigned long nominal_pro;
+	bool turbo;
+};
+
+static struct mmcc_cx_clk mmcc_cx_clks[] = {
+	{ &vfe0_clk_src, 266670000, 320000000 },
+	{ &vfe1_clk_src, 266670000, 320000000 },
+	{ &cpp_clk_src, 266670000, 320000000 },
+	{ &jpeg0_clk_src, 266670000, 266670000 },
+	{ &jpeg1_clk_src, 266670000, 266670000 },
+	{ &jpeg2_clk_src, 266670000, 266670000 },
+	{ &vcodec0_clk_src, 266670000, 266670000 },
+};
+
+/* the corner of the RPM */
+#define MMCC_CX_SUPER_TURBO	6
+
+static struct device *mmcc_cx;
+static bool mmcc_is_pro;
+
+/* The prepare lock of the clock framework protects the votes */
+static int mmcc_cx_vote(struct clk_hw *hw, unsigned long rate, bool lower)
+{
+	struct mmcc_cx_clk *clk = NULL;
+	bool turbo;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(mmcc_cx_clks); i++)
+		if (hw == &mmcc_cx_clks[i].rcg->clkr.hw)
+			clk = &mmcc_cx_clks[i];
+	if (!clk)
+		return 0;
+
+	turbo = rate > (mmcc_is_pro ? clk->nominal_pro : clk->nominal);
+	if (turbo == clk->turbo || (!turbo && !lower))
+		return 0;
+
+	if (turbo) {
+		ret = pm_runtime_resume_and_get(mmcc_cx);
+		if (ret)
+			return ret;
+	} else {
+		pm_runtime_put_sync(mmcc_cx);
+	}
+	clk->turbo = turbo;
+
+	return 0;
+}
+
+static int mmcc_cx_rcg2_prepare(struct clk_hw *hw)
+{
+	return mmcc_cx_vote(hw, clk_hw_get_rate(hw), true);
+}
+
+static void mmcc_cx_rcg2_unprepare(struct clk_hw *hw)
+{
+	mmcc_cx_vote(hw, 0, true);
+}
+
+static int mmcc_cx_rcg2_set_rate(struct clk_hw *hw, unsigned long rate,
+				 unsigned long parent_rate)
+{
+	bool on = clk_hw_is_prepared(hw);
+	int ret;
+
+	ret = on ? mmcc_cx_vote(hw, rate, false) : 0;
+	if (!ret)
+		ret = clk_rcg2_ops.set_rate(hw, rate, parent_rate);
+	if (!ret && on)
+		ret = mmcc_cx_vote(hw, rate, true);
+
+	return ret;
+}
+
+static int mmcc_cx_rcg2_set_rate_and_parent(struct clk_hw *hw,
+					    unsigned long rate,
+					    unsigned long parent_rate, u8 index)
+{
+	bool on = clk_hw_is_prepared(hw);
+	int ret;
+
+	ret = on ? mmcc_cx_vote(hw, rate, false) : 0;
+	if (!ret)
+		ret = clk_rcg2_ops.set_rate_and_parent(hw, rate, parent_rate,
+						       index);
+	if (!ret && on)
+		ret = mmcc_cx_vote(hw, rate, true);
+
+	return ret;
+}
+
+static void mmcc_msm8974_put_cx(void *data)
+{
+	dev_pm_domain_detach(mmcc_cx, true);
+	mmcc_cx = NULL;
+}
+
+static int mmcc_msm8974_get_cx(struct device *dev)
+{
+	struct device *cx;
+	int ret;
+
+	mmcc_cx_rcg2_ops = clk_rcg2_ops;
+
+	cx = dev_pm_domain_attach_by_name(dev, "cx");
+	if (IS_ERR_OR_NULL(cx))
+		return PTR_ERR_OR_ZERO(cx);
+
+	mmcc_cx = cx;
+	ret = devm_add_action_or_reset(dev, mmcc_msm8974_put_cx, NULL);
+	if (ret)
+		return ret;
+
+	/* takes effect while the device is in use */
+	ret = dev_pm_genpd_set_performance_state(cx, MMCC_CX_SUPER_TURBO);
+	if (ret)
+		return ret;
+
+	mmcc_is_pro = of_machine_is_compatible("qcom,msm8974pro-ac") ||
+		      of_machine_is_compatible("qcom,msm8974pro");
+	mmcc_cx_rcg2_ops.prepare = mmcc_cx_rcg2_prepare;
+	mmcc_cx_rcg2_ops.unprepare = mmcc_cx_rcg2_unprepare;
+	mmcc_cx_rcg2_ops.set_rate = mmcc_cx_rcg2_set_rate;
+	mmcc_cx_rcg2_ops.set_rate_and_parent = mmcc_cx_rcg2_set_rate_and_parent;
+
+	return 0;
+}
+
 static void mmcc_msm8974_put_gfx(void *data)
 {
 	pm_genpd_remove_subdomain(data, &oxili_gdsc.pd);
@@ -2862,6 +3001,10 @@ static int mmcc_msm8974_probe(struct platform_device *pdev)
 	} else {
 		msm8226_clock_override();
 	}
+
+	ret = mmcc_msm8974_get_cx(&pdev->dev);
+	if (ret)
+		return ret;
 
 	ret = qcom_cc_really_probe(&pdev->dev, desc, regmap);
 	if (ret || desc != &mmcc_msm8974_desc)
