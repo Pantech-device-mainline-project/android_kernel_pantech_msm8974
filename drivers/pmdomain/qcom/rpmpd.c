@@ -1052,12 +1052,14 @@ static int rpmpd_power_on(struct generic_pm_domain *domain)
 
 static int rpmpd_power_off(struct generic_pm_domain *domain)
 {
-	int ret;
+	int ret = 0;
 	struct rpmpd *pd = domain_to_rpmpd(domain);
 
 	mutex_lock(&rpmpd_lock);
 
-	ret = rpmpd_send_enable(pd, false);
+	/* The peer is the same resource: it must not lose its request */
+	if (!pd->peer || !pd->peer->enabled)
+		ret = rpmpd_send_enable(pd, false);
 	if (!ret)
 		pd->enabled = false;
 
