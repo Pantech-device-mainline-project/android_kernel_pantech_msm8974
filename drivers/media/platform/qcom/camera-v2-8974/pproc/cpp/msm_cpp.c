@@ -21,6 +21,8 @@
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/module.h>
+#include <linux/pm_opp.h>
+#include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/ion.h>
 #include <linux/proc_fs.h>
@@ -56,6 +58,11 @@
 
 #define MSM_CPP_NOMINAL_CLOCK 266670000
 #define MSM_CPP_TURBO_CLOCK 320000000
+
+/* When to change to the boost rate and back, in percent of the time busy */
+#define MSM_CPP_LOAD_WINDOW_MS 300
+#define MSM_CPP_LOAD_UP 80
+#define MSM_CPP_LOAD_DOWN 55
 
 #define CPP_FW_VERSION_1_2_0	0x10020000
 #define CPP_FW_VERSION_1_4_0	0x10040000
@@ -140,7 +147,7 @@ static void msm_enqueue(struct msm_device_queue *queue,
 /*
  * The daemon asks for the CPP clock only once, in the first session after
  * boot, and the rate set here on every open stays for later sessions. Start
- * at the turbo rate, as VIDIOC_MSM_CPP_SET_CLOCK would set.
+ * at the turbo rate, and let the load decide on more.
  */
 static struct msm_cam_clk_info cpp_clk_info[] = {
 	{"camss_top_ahb_clk", -1},
@@ -645,6 +652,132 @@ void msm_cpp_do_tasklet(unsigned long data)
 	}
 }
 
+static void msm_cpp_rate_work(struct work_struct *work)
+{
+	struct cpp_device *cpp_dev =
+		container_of(work, struct cpp_device, rate_work);
+	unsigned long rate = READ_ONCE(cpp_dev->core_rate);
+	int rc;
+
+	rc = dev_pm_opp_set_rate(&cpp_dev->pdev->dev, rate);
+	if (rc)
+		pr_err("%s: failed to set %lu Hz: %d\n", __func__, rate, rc);
+}
+
+static void msm_cpp_load_reset(struct cpp_device *cpp_dev)
+{
+	spin_lock_bh(&cpp_dev->load_lock);
+	cpp_dev->core_rate = MSM_CPP_TURBO_CLOCK;
+	cpp_dev->load_frames = 0;
+	cpp_dev->busy_ns = 0;
+	cpp_dev->window_start = ktime_get();
+	spin_unlock_bh(&cpp_dev->load_lock);
+}
+
+static void msm_cpp_load_start(struct cpp_device *cpp_dev)
+{
+	spin_lock_bh(&cpp_dev->load_lock);
+	if (!cpp_dev->load_frames++)
+		cpp_dev->busy_since = ktime_get();
+	spin_unlock_bh(&cpp_dev->load_lock);
+}
+
+/*
+ * A frame is done. Change to the boost rate when there is hardly any time
+ * left between the frames, and back when the lower rate would do as well.
+ */
+static void msm_cpp_load_done(struct cpp_device *cpp_dev)
+{
+	unsigned long rate = cpp_dev->core_rate;
+	ktime_t now = ktime_get();
+	s64 window;
+	int load;
+
+	spin_lock_bh(&cpp_dev->load_lock);
+	if (!cpp_dev->load_frames)
+		goto out;
+	cpp_dev->load_frames--;
+	cpp_dev->busy_ns += ktime_to_ns(ktime_sub(now, cpp_dev->busy_since));
+	cpp_dev->busy_since = now;
+
+	window = ktime_to_ns(ktime_sub(now, cpp_dev->window_start));
+	if (window < MSM_CPP_LOAD_WINDOW_MS * NSEC_PER_MSEC)
+		goto out;
+
+	load = div64_s64(cpp_dev->busy_ns * 100, window);
+	cpp_dev->busy_ns = 0;
+	cpp_dev->window_start = now;
+
+	if (load > MSM_CPP_LOAD_UP)
+		rate = cpp_dev->boost_rate;
+	else if (load < MSM_CPP_LOAD_DOWN)
+		rate = MSM_CPP_TURBO_CLOCK;
+	if (cpp_dev->boost_rate && rate != cpp_dev->core_rate) {
+		WRITE_ONCE(cpp_dev->core_rate, rate);
+		schedule_work(&cpp_dev->rate_work);
+	}
+out:
+	spin_unlock_bh(&cpp_dev->load_lock);
+}
+
+/* Boards that let the CPP run faster have a table of the voltages it needs */
+static int msm_cpp_init_opp(struct cpp_device *cpp_dev)
+{
+	struct device *dev = &cpp_dev->pdev->dev;
+	unsigned long rate = ULONG_MAX;
+	struct dev_pm_opp *opp;
+	int rc;
+
+	if (!of_property_present(dev->of_node, "operating-points-v2"))
+		return 0;
+
+	rc = devm_pm_opp_set_clkname(dev, "cpp_core_clk");
+	if (rc)
+		return rc;
+	rc = devm_pm_opp_of_add_table(dev);
+	if (rc)
+		return rc;
+	rc = devm_pm_runtime_enable(dev);
+	if (rc)
+		return rc;
+
+	opp = dev_pm_opp_find_freq_floor(dev, &rate);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+	cpp_dev->boost_rate = rate;
+	return 0;
+}
+
+/* Ask for the voltage of the rate cpp_clk_info starts with */
+static int msm_cpp_power_on(struct cpp_device *cpp_dev)
+{
+	struct device *dev = &cpp_dev->pdev->dev;
+	int rc;
+
+	msm_cpp_load_reset(cpp_dev);
+	if (!cpp_dev->boost_rate)
+		return 0;
+
+	rc = pm_runtime_resume_and_get(dev);
+	if (rc < 0)
+		return rc;
+	rc = dev_pm_opp_set_rate(dev, MSM_CPP_TURBO_CLOCK);
+	if (rc)
+		pm_runtime_put(dev);
+	return rc;
+}
+
+static void msm_cpp_power_off(struct cpp_device *cpp_dev)
+{
+	struct device *dev = &cpp_dev->pdev->dev;
+
+	if (!cpp_dev->boost_rate)
+		return;
+	dev_pm_opp_set_rate(dev, 0);
+	pm_runtime_put(dev);
+}
+
 static int cpp_init_hardware(struct cpp_device *cpp_dev)
 {
 	int rc = 0;
@@ -671,6 +804,12 @@ static int cpp_init_hardware(struct cpp_device *cpp_dev)
 			rc = -ENODEV;
 			goto fs_failed;
 		}
+	}
+
+	rc = msm_cpp_power_on(cpp_dev);
+	if (rc < 0) {
+		pr_err("%s: power on failed %d\n", __func__, rc);
+		goto power_failed;
 	}
 
 	rc = msm_cam_clk_enable(&cpp_dev->pdev->dev, cpp_clk_info,
@@ -746,6 +885,8 @@ remap_failed:
 	msm_cam_clk_enable(&cpp_dev->pdev->dev, cpp_clk_info,
 		cpp_dev->cpp_clk, ARRAY_SIZE(cpp_clk_info), 0);
 clk_failed:
+	msm_cpp_power_off(cpp_dev);
+power_failed:
 	regulator_disable(cpp_dev->fs_cpp);
 	regulator_put(cpp_dev->fs_cpp);
 	cpp_dev->fs_cpp = NULL;
@@ -763,12 +904,14 @@ static void cpp_release_hardware(struct cpp_device *cpp_dev)
 		tasklet_kill(&cpp_dev->cpp_tasklet);
 		atomic_set(&cpp_dev->irq_cnt, 0);
 	}
+	cancel_work_sync(&cpp_dev->rate_work);
 	msm_cpp_delete_buff_queue(cpp_dev);
 	iounmap(cpp_dev->base);
 	iounmap(cpp_dev->vbif_base);
 	iounmap(cpp_dev->cpp_hw_base);
 	msm_cam_clk_enable(&cpp_dev->pdev->dev, cpp_clk_info,
 		cpp_dev->cpp_clk, ARRAY_SIZE(cpp_clk_info), 0);
+	msm_cpp_power_off(cpp_dev);
 	regulator_disable(cpp_dev->fs_cpp);
 	regulator_put(cpp_dev->fs_cpp);
 	cpp_dev->fs_cpp = NULL;
@@ -1065,6 +1208,7 @@ static int msm_cpp_notify_frame_done(struct cpp_device *cpp_dev)
 
 	if (queue->len > 0) {
 		frame_qcmd = msm_dequeue(queue, list_frame);
+		msm_cpp_load_done(cpp_dev);
 		processed_frame = frame_qcmd->command;
 		do_gettimeofday(&(processed_frame->out_time));
 		kfree(frame_qcmd);
@@ -1245,6 +1389,7 @@ static int msm_cpp_send_frame_to_hardware(struct cpp_device *cpp_dev,
 		process_frame = frame_qcmd->command;
 		msm_enqueue(&cpp_dev->processing_q,
 					&frame_qcmd->list_frame);
+		msm_cpp_load_start(cpp_dev);
 
 		cpp_timers[set_timer_idx].data.processed_frame = process_frame;
 		cpp_timers[set_timer_idx].used = 1;
@@ -1765,12 +1910,10 @@ long msm_cpp_subdev_ioctl(struct v4l2_subdev *sd,
 			/*
 			 * The daemon mostly asks for the nominal rate, at which
 			 * the CPP could not keep up with 1080p at 60 fps and
-			 * handed back old buffers for many video frames. Always
-			 * run it at the turbo rate.
+			 * handed back old buffers for many video frames. Leave
+			 * it at the turbo rate it was opened with, or more.
 			 */
-			clock_rate = MSM_CPP_TURBO_CLOCK;
 			CPP_DBG("clk:%ld\n", clock_rate);
-			clk_set_rate(cpp_dev->cpp_clk[4], clock_rate);
 		}
 
 		break;
@@ -1965,12 +2108,20 @@ static int __devinit cpp_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, &cpp_dev->msm_sd.sd);
 	mutex_init(&cpp_dev->mutex);
 	spin_lock_init(&cpp_dev->tasklet_lock);
+	spin_lock_init(&cpp_dev->load_lock);
+	INIT_WORK(&cpp_dev->rate_work, msm_cpp_rate_work);
 
 	if (pdev->dev.of_node)
 		of_property_read_u32((&pdev->dev)->of_node,
 					"cell-index", &pdev->id);
 
 	cpp_dev->pdev = pdev;
+
+	rc = msm_cpp_init_opp(cpp_dev);
+	if (rc) {
+		dev_err_probe(&pdev->dev, rc, "failed to read the OPP table\n");
+		goto ERROR2;
+	}
 
 	cpp_dev->mem = platform_get_resource_byname(pdev,
 					IORESOURCE_MEM, "cpp");

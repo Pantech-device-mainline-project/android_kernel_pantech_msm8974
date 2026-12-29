@@ -15,6 +15,7 @@
 
 #include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/platform_device.h>
 #include <linux/interrupt.h>
@@ -203,5 +204,17 @@ struct cpp_device {
 	struct msm_cpp_buff_queue_info_t *buff_queue;
 	uint32_t num_buffq;
 	struct v4l2_subdev *buf_mgr_subdev;
+
+	/* The rate for more than MSM_CPP_TURBO_CLOCK can do, 0 if none */
+	unsigned long boost_rate;
+	unsigned long core_rate;
+	struct work_struct rate_work;
+
+	/* The time frames were in the hardware since window_start */
+	spinlock_t load_lock;
+	unsigned int load_frames;
+	ktime_t window_start;
+	ktime_t busy_since;
+	s64 busy_ns;
 };
 #endif /* __MSM_CPP_H__ */
