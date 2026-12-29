@@ -297,11 +297,13 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 	guard(mutex)(&ocmem->lock);
 
 	ocmem->bufs[client] = NULL;
-	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
 
+	/* The secure world still reaches the memory here: turn it off after */
 	ret = ocmem_unlock_client(ocmem, client, buf);
 	if (ret)
 		dev_err(ocmem->dev, "could not unlock: %d\n", ret);
+
+	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
 
 	kfree(buf);
 }
@@ -452,13 +454,6 @@ static int ocmem_suspend(struct device *dev)
 	struct ocmem *ocmem = dev_get_drvdata(dev);
 	int i, ret;
 
-	for (i = 0; i < ocmem->config->num_regions; i++)
-		ocmem_write(ocmem, OCMEM_REG_PSGSC_CTL(i),
-			    OCMEM_PSGSC_CTL_MACRO0_MODE(CLK_OFF) |
-			    OCMEM_PSGSC_CTL_MACRO1_MODE(CLK_OFF) |
-			    OCMEM_PSGSC_CTL_MACRO2_MODE(CLK_OFF) |
-			    OCMEM_PSGSC_CTL_MACRO3_MODE(CLK_OFF));
-
 	for (i = 0; i < OCMEM_CLIENT_MAX; i++) {
 		if (!ocmem->bufs[i])
 			continue;
@@ -467,6 +462,13 @@ static int ocmem_suspend(struct device *dev)
 		if (ret)
 			dev_warn(dev, "could not unlock for suspend: %d\n", ret);
 	}
+
+	for (i = 0; i < ocmem->config->num_regions; i++)
+		ocmem_write(ocmem, OCMEM_REG_PSGSC_CTL(i),
+			    OCMEM_PSGSC_CTL_MACRO0_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO1_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO2_MODE(CLK_OFF) |
+			    OCMEM_PSGSC_CTL_MACRO3_MODE(CLK_OFF));
 
 	return 0;
 }
