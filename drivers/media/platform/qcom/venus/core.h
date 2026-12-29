@@ -465,6 +465,17 @@ enum venus_inst_modes {
  * @drain_active:	Drain sequence is in progress
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
+ * @event_lock:	protects the four below
+ * @cmd_wait:	the holder of @lock may wait for an answer of the firmware
+ * @event_deferred:	a resolution change came during @cmd_wait
+ * @event_sufficient:	whether the buffers suffice for it
+ * @event_data:	its data
+ * @drc_flush:	the flush of a resolution change was not waited for yet
+ * @drc_flush_done:	completed with each flush
+ * @fw_has_output:	the firmware got an output buffer in this session
+ * @prime_va:	output buffer given to HFI 1xx firmware before a flush
+ * @prime_da:	its device address
+ * @prime_size:	its size
  */
 struct venus_inst {
 	struct list_head list;
@@ -536,6 +547,17 @@ struct venus_inst {
 	bool drain_active;
 	enum venus_inst_modes flags;
 	struct ida dpb_ids;
+	spinlock_t event_lock;
+	bool cmd_wait;
+	bool event_deferred;
+	bool event_sufficient;
+	struct hfi_event_data event_data;
+	bool drc_flush;
+	struct completion drc_flush_done;
+	bool fw_has_output;
+	void *prime_va;
+	dma_addr_t prime_da;
+	size_t prime_size;
 };
 
 #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)

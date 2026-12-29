@@ -4,6 +4,8 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -20,6 +22,9 @@
 #include "helpers.h"
 #include "vdec.h"
 #include "pm_helpers.h"
+
+/* Not a tag of a queued buffer (their index) nor of a DPB one */
+#define VDEC_PRIME_TAG	0xffff
 
 /*
  * Three resons to keep MPLANE formats (despite that the number of planes
@@ -769,7 +774,7 @@ static int vdec_set_work_route(struct venus_inst *inst)
 static int vdec_output_conf(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
-	struct hfi_enable en = { .enable = 1 };
+	struct hfi_enable en = { .enable = 0 };
 	struct hfi_buffer_requirements bufreq;
 	u32 width = inst->width;
 	u32 height = inst->height;
@@ -783,6 +788,10 @@ static int vdec_output_conf(struct venus_inst *inst)
 		return ret;
 
 	if (core->res->hfi_version == HFI_VERSION_1XX) {
+		/*
+		 * With this enabled the firmware goes on after a change to a
+		 * smaller resolution and writes to buffers that are freed.
+		 */
 		ptype = HFI_PROPERTY_PARAM_VDEC_CONTINUE_DATA_TRANSFER;
 		ret = hfi_session_set_property(inst, ptype, &en);
 		if (ret)
@@ -1092,10 +1101,6 @@ reconfigure:
 	if (ret)
 		return ret;
 
-	ret = venus_helper_intbufs_realloc(inst);
-	if (ret)
-		goto err;
-
 	venus_pm_load_scale(inst);
 
 	inst->next_buf_last = false;
@@ -1104,17 +1109,42 @@ reconfigure:
 	if (ret)
 		goto err;
 
-	ret = hfi_session_continue(inst);
+	/*
+	 * HFI 1xx firmware resumes as soon as it has the scratch buffers and
+	 * dies if no output buffer came before them. The old scratch buffers
+	 * go first, for it not to resume with those.
+	 */
+	if (IS_V1(inst->core)) {
+		venus_helper_intbufs_free_scratch(inst);
+
+		ret = venus_helper_queue_dpb_bufs(inst);
+		if (ret)
+			goto free_dpb_bufs;
+
+		ret = venus_helper_process_initial_cap_bufs(inst);
+		if (ret)
+			goto free_dpb_bufs;
+
+		inst->fw_has_output = true;
+	}
+
+	ret = venus_helper_intbufs_realloc(inst);
 	if (ret)
 		goto free_dpb_bufs;
 
-	ret = venus_helper_queue_dpb_bufs(inst);
-	if (ret)
-		goto free_dpb_bufs;
+	if (!IS_V1(inst->core)) {
+		ret = hfi_session_continue(inst);
+		if (ret)
+			goto free_dpb_bufs;
 
-	ret = venus_helper_process_initial_cap_bufs(inst);
-	if (ret)
-		goto free_dpb_bufs;
+		ret = venus_helper_queue_dpb_bufs(inst);
+		if (ret)
+			goto free_dpb_bufs;
+
+		ret = venus_helper_process_initial_cap_bufs(inst);
+		if (ret)
+			goto free_dpb_bufs;
+	}
 
 	inst->codec_state = VENUS_DEC_STATE_DECODING;
 
@@ -1166,6 +1196,10 @@ static int vdec_start_output(struct venus_inst *inst)
 	if (inst->codec_state != VENUS_DEC_STATE_DEINIT)
 		return -EINVAL;
 
+	ret = vdec_session_init(inst);
+	if (ret)
+		return ret;
+
 	venus_helper_init_instance(inst);
 	inst->sequence_out = 0;
 	inst->reconfig = false;
@@ -1207,12 +1241,154 @@ done:
 	return ret;
 }
 
+static void __vdec_event_change(struct venus_inst *inst,
+				struct hfi_event_data *ev_data,
+				bool sufficient)
+{
+	static const struct v4l2_event ev = {
+		.type = V4L2_EVENT_SOURCE_CHANGE,
+		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION };
+	struct device *dev = inst->core->dev_dec;
+	struct v4l2_format format = {};
+
+	format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	format.fmt.pix_mp.pixelformat = inst->fmt_cap->pixfmt;
+	format.fmt.pix_mp.width = ev_data->width;
+	format.fmt.pix_mp.height = ev_data->height;
+
+	vdec_try_fmt_common(inst, &format);
+
+	inst->width = format.fmt.pix_mp.width;
+	inst->height = format.fmt.pix_mp.height;
+	/*
+	 * Some versions of the firmware do not report crop information for
+	 * all codecs. For these cases, set the crop to the coded resolution.
+	 */
+	if (ev_data->input_crop.width > 0 && ev_data->input_crop.height > 0) {
+		inst->crop.left = ev_data->input_crop.left;
+		inst->crop.top = ev_data->input_crop.top;
+		inst->crop.width = ev_data->input_crop.width;
+		inst->crop.height = ev_data->input_crop.height;
+	} else {
+		inst->crop.left = 0;
+		inst->crop.top = 0;
+		inst->crop.width = ev_data->width;
+		inst->crop.height = ev_data->height;
+	}
+
+	inst->fw_min_cnt = ev_data->buf_count;
+	/* overwriting this to 11 for vp9 due to fw bug */
+	if (inst->hfi_codec == HFI_VIDEO_CODEC_VP9)
+		inst->fw_min_cnt = 11;
+
+	inst->out_width = ev_data->width;
+	inst->out_height = ev_data->height;
+
+	if (inst->bit_depth != ev_data->bit_depth) {
+		inst->bit_depth = ev_data->bit_depth;
+		if (inst->bit_depth == VIDC_BITDEPTH_10)
+			inst->fmt_cap = &vdec_formats[VENUS_FMT_P010];
+		else
+			inst->fmt_cap = &vdec_formats[VENUS_FMT_NV12];
+	}
+
+	if (inst->pic_struct != ev_data->pic_struct)
+		inst->pic_struct = ev_data->pic_struct;
+
+	dev_dbg(dev, VDBGM "event %s sufficient resources (%ux%u)\n",
+		sufficient ? "" : "not", ev_data->width, ev_data->height);
+
+	switch (inst->codec_state) {
+	case VENUS_DEC_STATE_INIT:
+		inst->codec_state = VENUS_DEC_STATE_CAPTURE_SETUP;
+		break;
+	case VENUS_DEC_STATE_DECODING:
+	case VENUS_DEC_STATE_DRAIN:
+		inst->codec_state = VENUS_DEC_STATE_DRC;
+		break;
+	default:
+		break;
+	}
+
+	/*
+	 * The assumption is that the firmware have to return the last buffer
+	 * before this event is received in the v4l2 driver. Also the firmware
+	 * itself doesn't mark the last decoder output buffer with HFI EOS flag.
+	 */
+
+	if (inst->codec_state == VENUS_DEC_STATE_DRC) {
+		int ret;
+
+		inst->next_buf_last = true;
+
+		reinit_completion(&inst->drc_flush_done);
+		ret = hfi_session_flush(inst, HFI_FLUSH_OUTPUT, false);
+		inst->drc_flush = !ret;
+		if (ret)
+			dev_dbg(dev, VDBGH "flush output error %d\n", ret);
+	}
+
+	inst->next_buf_last = true;
+	inst->reconfig = true;
+	v4l2_event_queue_fh(&inst->fh, &ev);
+	wake_up(&inst->reconf_wait);
+}
+
+/*
+ * The answers of the firmware are read in one thread. It must not wait for
+ * inst->lock while the holder of the lock waits for one of them.
+ */
+static void vdec_event_change(struct venus_inst *inst,
+			      struct hfi_event_data *ev_data, bool sufficient)
+{
+	while (!mutex_trylock(&inst->lock)) {
+		spin_lock(&inst->event_lock);
+		if (inst->cmd_wait) {
+			inst->event_data = *ev_data;
+			inst->event_sufficient = sufficient;
+			inst->event_deferred = true;
+			spin_unlock(&inst->event_lock);
+			return;
+		}
+		spin_unlock(&inst->event_lock);
+		usleep_range(100, 200);
+	}
+
+	__vdec_event_change(inst, ev_data, sufficient);
+	mutex_unlock(&inst->lock);
+}
+
+static void vdec_lock(struct venus_inst *inst)
+{
+	mutex_lock(&inst->lock);
+	spin_lock(&inst->event_lock);
+	inst->cmd_wait = true;
+	spin_unlock(&inst->event_lock);
+}
+
+static void vdec_unlock(struct venus_inst *inst)
+{
+	bool deferred;
+
+	spin_lock(&inst->event_lock);
+	inst->cmd_wait = false;
+	deferred = inst->event_deferred;
+	inst->event_deferred = false;
+	spin_unlock(&inst->event_lock);
+
+	if (deferred && inst->codec_state != VENUS_DEC_STATE_DEINIT)
+		__vdec_event_change(inst, &inst->event_data,
+				    inst->event_sufficient);
+
+	mutex_unlock(&inst->lock);
+}
+
 static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct venus_inst *inst = vb2_get_drv_priv(q);
 	int ret;
 
-	mutex_lock(&inst->lock);
+	vdec_lock(inst);
 
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ret = vdec_start_capture(inst);
@@ -1235,14 +1411,14 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret)
 		goto error;
 
-	mutex_unlock(&inst->lock);
+	vdec_unlock(inst);
 	return 0;
 
 put_power:
 	vdec_pm_put(inst, false);
 error:
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
-	mutex_unlock(&inst->lock);
+	vdec_unlock(inst);
 	return ret;
 }
 
@@ -1254,9 +1430,26 @@ static void vdec_cancel_dst_buffers(struct venus_inst *inst)
 		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
 }
 
+/*
+ * The flush sent on a resolution change completes inst->done as well. Wait for
+ * it, or the next command takes its answer for its own and the buffers are
+ * freed while the firmware still writes to them.
+ */
+static void vdec_wait_drc_flush(struct venus_inst *inst)
+{
+	if (!inst->drc_flush)
+		return;
+
+	inst->drc_flush = false;
+	if (!wait_for_completion_timeout(&inst->drc_flush_done, HZ))
+		dev_dbg(inst->core->dev_dec, VDBGH "no answer to the flush\n");
+}
+
 static int vdec_stop_capture(struct venus_inst *inst)
 {
 	int ret = 0;
+
+	vdec_wait_drc_flush(inst);
 
 	switch (inst->codec_state) {
 	case VENUS_DEC_STATE_DECODING:
@@ -1281,9 +1474,114 @@ static int vdec_stop_capture(struct venus_inst *inst)
 	return ret;
 }
 
+static void vdec_free_prime_buf(struct venus_inst *inst)
+{
+	if (!inst->prime_va)
+		return;
+
+	dma_free_attrs(inst->core->dev, inst->prime_size, inst->prime_va,
+		       inst->prime_da, DMA_ATTR_WRITE_COMBINE |
+		       DMA_ATTR_NO_KERNEL_MAPPING);
+	inst->prime_va = NULL;
+}
+
+/*
+ * HFI 1xx firmware creates its output side with the first output buffer, and
+ * dies if a session is flushed or stopped before that. Give it a buffer, which
+ * the flush returns.
+ */
+static int vdec_prime_output(struct venus_inst *inst)
+{
+	struct hfi_frame_data fdata = {};
+	size_t size = venus_helper_get_framesz(inst->fmt_cap->pixfmt,
+					       inst->width, inst->height);
+	int ret;
+
+	inst->prime_va = dma_alloc_attrs(inst->core->dev, size,
+					 &inst->prime_da, GFP_KERNEL,
+					 DMA_ATTR_WRITE_COMBINE |
+					 DMA_ATTR_NO_KERNEL_MAPPING);
+	if (!inst->prime_va)
+		return -ENOMEM;
+
+	inst->prime_size = size;
+
+	fdata.buffer_type = inst->opb_buftype;
+	fdata.device_addr = inst->prime_da;
+	fdata.alloc_len = inst->prime_size;
+	fdata.clnt_data = VDEC_PRIME_TAG;
+
+	ret = hfi_session_process_buf(inst, &fdata);
+	if (ret)
+		vdec_free_prime_buf(inst);
+	else
+		inst->fw_has_output = true;
+
+	return ret;
+}
+
+static void vdec_session_end(struct venus_inst *inst)
+{
+	struct venus_core *core = inst->core;
+	int ret, abort = 0;
+
+	inst->codec_state = VENUS_DEC_STATE_DEINIT;
+
+	ret = hfi_session_stop(inst);
+	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	ret = hfi_session_unload_res(inst);
+	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	ret = venus_helper_unregister_bufs(inst);
+	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	ret = venus_helper_intbufs_free(inst);
+	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	ret = hfi_session_deinit(inst);
+	abort = (ret && ret != -EINVAL) ? 1 : 0;
+
+	if (inst->session_error || test_bit(0, &core->sys_error))
+		abort = 1;
+
+	if (abort)
+		hfi_session_abort(inst);
+
+	venus_helper_free_dpb_bufs(inst);
+	vdec_free_prime_buf(inst);
+	inst->fw_has_output = false;
+	venus_pm_load_scale(inst);
+	INIT_LIST_HEAD(&inst->registeredbufs);
+}
+
+static void vdec_drop_source_change(struct venus_inst *inst)
+{
+	int n = v4l2_event_pending(&inst->fh);
+	struct v4l2_event ev;
+
+	while (n-- > 0 && !v4l2_event_dequeue(&inst->fh, &ev, 1))
+		if (ev.type != V4L2_EVENT_SOURCE_CHANGE)
+			v4l2_event_queue_fh(&inst->fh, &ev);
+}
+
 static int vdec_stop_output(struct venus_inst *inst)
 {
 	int ret = 0;
+
+	vdec_wait_drc_flush(inst);
+
+	if (IS_V1(inst->core) && !inst->fw_has_output &&
+	    inst->codec_state != VENUS_DEC_STATE_DEINIT) {
+		ret = vdec_prime_output(inst);
+		if (ret)
+			return ret;
+
+		/*
+		 * The firmware does not decode another stream after this:
+		 * start with a new session, which reports its resolution anew.
+		 */
+		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
+		vdec_session_end(inst);
+		vdec_drop_source_change(inst);
+		return ret;
+	}
 
 	switch (inst->codec_state) {
 	case VENUS_DEC_STATE_DECODING:
@@ -1311,7 +1609,7 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 
 	vdec_pm_get_put(inst);
 
-	mutex_lock(&inst->lock);
+	vdec_lock(inst);
 
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		ret = vdec_stop_capture(inst);
@@ -1339,40 +1637,16 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 		inst->streamon_cap = 0;
 
 unlock:
-	mutex_unlock(&inst->lock);
+	vdec_unlock(inst);
 }
 
 static void vdec_session_release(struct venus_inst *inst)
 {
-	struct venus_core *core = inst->core;
-	int ret, abort = 0;
-
 	vdec_pm_get(inst);
 
-	mutex_lock(&inst->lock);
-	inst->codec_state = VENUS_DEC_STATE_DEINIT;
-
-	ret = hfi_session_stop(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
-	ret = hfi_session_unload_res(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
-	ret = venus_helper_unregister_bufs(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
-	ret = venus_helper_intbufs_free(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
-	ret = hfi_session_deinit(inst);
-	abort = (ret && ret != -EINVAL) ? 1 : 0;
-
-	if (inst->session_error || test_bit(0, &core->sys_error))
-		abort = 1;
-
-	if (abort)
-		hfi_session_abort(inst);
-
-	venus_helper_free_dpb_bufs(inst);
-	venus_pm_load_scale(inst);
-	INIT_LIST_HEAD(&inst->registeredbufs);
-	mutex_unlock(&inst->lock);
+	vdec_lock(inst);
+	vdec_session_end(inst);
+	vdec_unlock(inst);
 
 	venus_pm_release_core(inst);
 	vdec_pm_put(inst, false);
@@ -1432,7 +1706,17 @@ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
 		return;
 	}
 
-	venus_helper_vb2_buf_queue(vb);
+	/*
+	 * Until the resolution is known the buffers are not for the firmware:
+	 * the client replaces them, without a flush to take them back.
+	 */
+	if (IS_V1(inst->core) && V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
+	    (inst->codec_state == VENUS_DEC_STATE_DEINIT ||
+	     inst->codec_state == VENUS_DEC_STATE_INIT ||
+	     inst->codec_state == VENUS_DEC_STATE_CAPTURE_SETUP))
+		v4l2_m2m_buf_queue(inst->m2m_ctx, vbuf);
+	else
+		venus_helper_vb2_buf_queue(vb);
 	mutex_unlock(&inst->lock);
 }
 
@@ -1521,100 +1805,6 @@ static void vdec_buf_done(struct venus_inst *inst, unsigned int buf_type,
 	v4l2_m2m_buf_done(vbuf, state);
 }
 
-static void vdec_event_change(struct venus_inst *inst,
-			      struct hfi_event_data *ev_data, bool sufficient)
-{
-	static const struct v4l2_event ev = {
-		.type = V4L2_EVENT_SOURCE_CHANGE,
-		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION };
-	struct device *dev = inst->core->dev_dec;
-	struct v4l2_format format = {};
-
-	mutex_lock(&inst->lock);
-
-	format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-	format.fmt.pix_mp.pixelformat = inst->fmt_cap->pixfmt;
-	format.fmt.pix_mp.width = ev_data->width;
-	format.fmt.pix_mp.height = ev_data->height;
-
-	vdec_try_fmt_common(inst, &format);
-
-	inst->width = format.fmt.pix_mp.width;
-	inst->height = format.fmt.pix_mp.height;
-	/*
-	 * Some versions of the firmware do not report crop information for
-	 * all codecs. For these cases, set the crop to the coded resolution.
-	 */
-	if (ev_data->input_crop.width > 0 && ev_data->input_crop.height > 0) {
-		inst->crop.left = ev_data->input_crop.left;
-		inst->crop.top = ev_data->input_crop.top;
-		inst->crop.width = ev_data->input_crop.width;
-		inst->crop.height = ev_data->input_crop.height;
-	} else {
-		inst->crop.left = 0;
-		inst->crop.top = 0;
-		inst->crop.width = ev_data->width;
-		inst->crop.height = ev_data->height;
-	}
-
-	inst->fw_min_cnt = ev_data->buf_count;
-	/* overwriting this to 11 for vp9 due to fw bug */
-	if (inst->hfi_codec == HFI_VIDEO_CODEC_VP9)
-		inst->fw_min_cnt = 11;
-
-	inst->out_width = ev_data->width;
-	inst->out_height = ev_data->height;
-
-	if (inst->bit_depth != ev_data->bit_depth) {
-		inst->bit_depth = ev_data->bit_depth;
-		if (inst->bit_depth == VIDC_BITDEPTH_10)
-			inst->fmt_cap = &vdec_formats[VENUS_FMT_P010];
-		else
-			inst->fmt_cap = &vdec_formats[VENUS_FMT_NV12];
-	}
-
-	if (inst->pic_struct != ev_data->pic_struct)
-		inst->pic_struct = ev_data->pic_struct;
-
-	dev_dbg(dev, VDBGM "event %s sufficient resources (%ux%u)\n",
-		sufficient ? "" : "not", ev_data->width, ev_data->height);
-
-	switch (inst->codec_state) {
-	case VENUS_DEC_STATE_INIT:
-		inst->codec_state = VENUS_DEC_STATE_CAPTURE_SETUP;
-		break;
-	case VENUS_DEC_STATE_DECODING:
-	case VENUS_DEC_STATE_DRAIN:
-		inst->codec_state = VENUS_DEC_STATE_DRC;
-		break;
-	default:
-		break;
-	}
-
-	/*
-	 * The assumption is that the firmware have to return the last buffer
-	 * before this event is received in the v4l2 driver. Also the firmware
-	 * itself doesn't mark the last decoder output buffer with HFI EOS flag.
-	 */
-
-	if (inst->codec_state == VENUS_DEC_STATE_DRC) {
-		int ret;
-
-		inst->next_buf_last = true;
-
-		ret = hfi_session_flush(inst, HFI_FLUSH_OUTPUT, false);
-		if (ret)
-			dev_dbg(dev, VDBGH "flush output error %d\n", ret);
-	}
-
-	inst->next_buf_last = true;
-	inst->reconfig = true;
-	v4l2_event_queue_fh(&inst->fh, &ev);
-	wake_up(&inst->reconf_wait);
-
-	mutex_unlock(&inst->lock);
-}
-
 static void vdec_event_notify(struct venus_inst *inst, u32 event,
 			      struct hfi_event_data *data)
 {
@@ -1651,6 +1841,7 @@ static void vdec_event_notify(struct venus_inst *inst, u32 event,
 
 static void vdec_flush_done(struct venus_inst *inst)
 {
+	complete(&inst->drc_flush_done);
 	dev_dbg(inst->core->dev_dec, VDBGH "flush done\n");
 }
 
@@ -1756,6 +1947,8 @@ static int vdec_open(struct file *file)
 	inst->bit_depth = VIDC_BITDEPTH_8;
 	inst->pic_struct = HFI_INTERLACE_FRAME_PROGRESSIVE;
 	init_waitqueue_head(&inst->reconf_wait);
+	init_completion(&inst->drc_flush_done);
+	spin_lock_init(&inst->event_lock);
 	inst->nonblock = file->f_flags & O_NONBLOCK;
 
 	venus_helper_init_instance(inst);

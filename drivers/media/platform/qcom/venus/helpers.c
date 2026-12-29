@@ -374,12 +374,10 @@ int venus_helper_intbufs_free(struct venus_inst *inst)
 }
 EXPORT_SYMBOL_GPL(venus_helper_intbufs_free);
 
-int venus_helper_intbufs_realloc(struct venus_inst *inst)
+void venus_helper_intbufs_free_scratch(struct venus_inst *inst)
 {
-	enum hfi_version ver = inst->core->res->hfi_version;
 	struct hfi_buffer_desc bd;
 	struct intbuf *buf, *n;
-	int ret;
 
 	list_for_each_entry_safe(buf, n, &inst->internalbufs, list) {
 		if (buf->type == HFI_BUFFER_INTERNAL_PERSIST ||
@@ -393,7 +391,7 @@ int venus_helper_intbufs_realloc(struct venus_inst *inst)
 		bd.device_addr = buf->da;
 		bd.response_required = true;
 
-		ret = hfi_session_unset_buffers(inst, &bd);
+		hfi_session_unset_buffers(inst, &bd);
 
 		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
 			       buf->attrs);
@@ -401,6 +399,15 @@ int venus_helper_intbufs_realloc(struct venus_inst *inst)
 		list_del_init(&buf->list);
 		kfree(buf);
 	}
+}
+EXPORT_SYMBOL_GPL(venus_helper_intbufs_free_scratch);
+
+int venus_helper_intbufs_realloc(struct venus_inst *inst)
+{
+	enum hfi_version ver = inst->core->res->hfi_version;
+	int ret;
+
+	venus_helper_intbufs_free_scratch(inst);
 
 	ret = intbufs_set_buffer(inst, HFI_BUFFER_INTERNAL_SCRATCH(ver));
 	if (ret)
