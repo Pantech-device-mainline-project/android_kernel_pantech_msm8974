@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -47,9 +48,16 @@ struct ocmem_region {
 	unsigned long region_size;
 };
 
+/* The part of the memory that a client gets, as the vendor kernel splits it */
+struct ocmem_partition {
+	unsigned long offset;
+	unsigned long size;
+};
+
 struct ocmem_config {
 	uint8_t num_regions;
 	unsigned long macro_size;
+	struct ocmem_partition parts[OCMEM_CLIENT_MAX];
 };
 
 struct ocmem {
@@ -63,9 +71,10 @@ struct ocmem {
 	unsigned int num_macros;
 	bool interleaved;
 	struct ocmem_region *regions;
-	unsigned long active_allocations;
-	/* The allocation of the graphics client, to bring back after a sleep */
-	struct ocmem_buf *gfx_buf;
+	/* Protects the allocations and the state of the regions */
+	struct mutex lock;
+	/* The allocations of the clients, to bring back after a sleep */
+	struct ocmem_buf *bufs[OCMEM_CLIENT_MAX];
 };
 
 #define OCMEM_MIN_ALIGN				SZ_64K
@@ -143,25 +152,6 @@ static void update_ocmem(struct ocmem *ocmem)
 	}
 }
 
-static unsigned long phys_to_offset(struct ocmem *ocmem,
-				    unsigned long addr)
-{
-	if (addr < ocmem->memory->start || addr >= ocmem->memory->end)
-		return 0;
-
-	return addr - ocmem->memory->start;
-}
-
-static unsigned long device_address(struct ocmem *ocmem,
-				    enum ocmem_client client,
-				    unsigned long addr)
-{
-	WARN_ON(client != OCMEM_GRAPHICS);
-
-	/* TODO: gpu uses phys_to_offset, but others do not.. */
-	return phys_to_offset(ocmem, addr);
-}
-
 static void update_range(struct ocmem *ocmem, struct ocmem_buf *buf,
 			 enum ocmem_macro_state mstate, enum region_mode rmode)
 {
@@ -213,15 +203,39 @@ struct ocmem *of_get_ocmem(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(of_get_ocmem);
 
-/* Give the GPU access to its part of the memory */
-static int ocmem_lock_gfx(struct ocmem *ocmem, struct ocmem_buf *buf)
+static const enum qcom_scm_ocmem_client ocmem_scm_ids[OCMEM_CLIENT_MAX] = {
+	[OCMEM_GRAPHICS] = QCOM_SCM_OCMEM_GRAPHICS_ID,
+	[OCMEM_VIDEO] = QCOM_SCM_OCMEM_VIDEO_ID,
+};
+
+/* Give a client access to its part of the memory */
+static int ocmem_lock_client(struct ocmem *ocmem, enum ocmem_client client,
+			     struct ocmem_buf *buf)
 {
 	if (qcom_scm_ocmem_lock_available())
-		return qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
-					   buf->offset, buf->len, WIDE_MODE);
+		return qcom_scm_ocmem_lock(ocmem_scm_ids[client], buf->offset,
+					   buf->len, WIDE_MODE);
 
-	ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
-	ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, buf->offset + buf->len);
+	if (client == OCMEM_GRAPHICS) {
+		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
+		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
+			    buf->offset + buf->len);
+	}
+
+	return 0;
+}
+
+static int ocmem_unlock_client(struct ocmem *ocmem, enum ocmem_client client,
+			       struct ocmem_buf *buf)
+{
+	if (qcom_scm_ocmem_lock_available())
+		return qcom_scm_ocmem_unlock(ocmem_scm_ids[client], buf->offset,
+					     buf->len);
+
+	if (client == OCMEM_GRAPHICS) {
+		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, 0x0);
+		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, 0x0);
+	}
 
 	return 0;
 }
@@ -229,76 +243,67 @@ static int ocmem_lock_gfx(struct ocmem *ocmem, struct ocmem_buf *buf)
 struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
 				 unsigned long size)
 {
+	const struct ocmem_partition *part;
 	int ret;
 
-	/* TODO: add support for other clients... */
-	if (WARN_ON(client != OCMEM_GRAPHICS))
+	if (WARN_ON(client >= OCMEM_CLIENT_MAX))
 		return ERR_PTR(-ENODEV);
 
-	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN))
+	part = &ocmem->config->parts[client];
+	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN) ||
+	    size > part->size)
 		return ERR_PTR(-EINVAL);
 
-	if (test_and_set_bit_lock(BIT(client), &ocmem->active_allocations))
+	guard(mutex)(&ocmem->lock);
+
+	if (ocmem->bufs[client])
 		return ERR_PTR(-EBUSY);
 
 	struct ocmem_buf *buf __free(kfree) = kzalloc_obj(*buf);
-	if (!buf) {
-		ret = -ENOMEM;
-		goto err_unlock;
-	}
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
 
-	buf->offset = 0;
-	buf->addr = device_address(ocmem, client, buf->offset);
+	/* Both the port of the GPU and the OCMEM NoC take offsets */
+	buf->offset = part->offset;
+	buf->addr = part->offset;
 	buf->len = size;
 
 	update_range(ocmem, buf, CORE_ON, WIDE_MODE);
 
-	ret = ocmem_lock_gfx(ocmem, buf);
+	ret = ocmem_lock_client(ocmem, client, buf);
 	if (ret) {
 		dev_err(ocmem->dev, "could not lock: %d\n", ret);
-		ret = -EINVAL;
-		goto err_unlock;
+		update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
+		return ERR_PTR(-EINVAL);
 	}
 
 	dev_dbg(ocmem->dev, "using %ldK of OCMEM at 0x%08lx for client %d\n",
 		size / 1024, buf->addr, client);
 
-	ocmem->gfx_buf = buf;
+	ocmem->bufs[client] = buf;
 
 	return_ptr(buf);
-
-err_unlock:
-	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
-
-	return ERR_PTR(ret);
 }
 EXPORT_SYMBOL_GPL(ocmem_allocate);
 
 void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
 		struct ocmem_buf *buf)
 {
-	/* TODO: add support for other clients... */
-	if (WARN_ON(client != OCMEM_GRAPHICS))
+	int ret;
+
+	if (WARN_ON(client >= OCMEM_CLIENT_MAX))
 		return;
 
-	ocmem->gfx_buf = NULL;
+	guard(mutex)(&ocmem->lock);
+
+	ocmem->bufs[client] = NULL;
 	update_range(ocmem, buf, CLK_OFF, MODE_DEFAULT);
 
-	if (qcom_scm_ocmem_lock_available()) {
-		int ret;
-
-		ret = qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID,
-					    buf->offset, buf->len);
-		if (ret)
-			dev_err(ocmem->dev, "could not unlock: %d\n", ret);
-	} else {
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, 0x0);
-		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END, 0x0);
-	}
+	ret = ocmem_unlock_client(ocmem, client, buf);
+	if (ret)
+		dev_err(ocmem->dev, "could not unlock: %d\n", ret);
 
 	kfree(buf);
-
-	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
 }
 EXPORT_SYMBOL_GPL(ocmem_free);
 
@@ -318,6 +323,7 @@ static int ocmem_dev_probe(struct platform_device *pdev)
 
 	ocmem->dev = dev;
 	ocmem->config = device_get_match_data(dev);
+	mutex_init(&ocmem->lock);
 
 	ocmem->core_clk = devm_clk_get_optional(dev, "core");
 	if (IS_ERR(ocmem->core_clk))
@@ -444,11 +450,7 @@ static void ocmem_dev_remove(struct platform_device *pdev)
 static int ocmem_suspend(struct device *dev)
 {
 	struct ocmem *ocmem = dev_get_drvdata(dev);
-	struct ocmem_buf *buf = ocmem->gfx_buf;
 	int i, ret;
-
-	if (!buf)
-		return 0;
 
 	for (i = 0; i < ocmem->config->num_regions; i++)
 		ocmem_write(ocmem, OCMEM_REG_PSGSC_CTL(i),
@@ -457,9 +459,11 @@ static int ocmem_suspend(struct device *dev)
 			    OCMEM_PSGSC_CTL_MACRO2_MODE(CLK_OFF) |
 			    OCMEM_PSGSC_CTL_MACRO3_MODE(CLK_OFF));
 
-	if (qcom_scm_ocmem_lock_available()) {
-		ret = qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID,
-					    buf->offset, buf->len);
+	for (i = 0; i < OCMEM_CLIENT_MAX; i++) {
+		if (!ocmem->bufs[i])
+			continue;
+
+		ret = ocmem_unlock_client(ocmem, i, ocmem->bufs[i]);
 		if (ret)
 			dev_warn(dev, "could not unlock for suspend: %d\n", ret);
 	}
@@ -470,8 +474,7 @@ static int ocmem_suspend(struct device *dev)
 static int ocmem_resume(struct device *dev)
 {
 	struct ocmem *ocmem = dev_get_drvdata(dev);
-	struct ocmem_buf *buf = ocmem->gfx_buf;
-	int ret;
+	int i, ret;
 
 	if (qcom_scm_restore_sec_cfg_available()) {
 		ret = qcom_scm_restore_sec_cfg(QCOM_SCM_OCMEM_DEV_ID, 0);
@@ -480,14 +483,16 @@ static int ocmem_resume(struct device *dev)
 				ret);
 	}
 
-	if (!buf)
-		return 0;
-
 	update_ocmem(ocmem);
 
-	ret = ocmem_lock_gfx(ocmem, buf);
-	if (ret)
-		dev_err(dev, "could not lock after resume: %d\n", ret);
+	for (i = 0; i < OCMEM_CLIENT_MAX; i++) {
+		if (!ocmem->bufs[i])
+			continue;
+
+		ret = ocmem_lock_client(ocmem, i, ocmem->bufs[i]);
+		if (ret)
+			dev_err(dev, "could not lock after resume: %d\n", ret);
+	}
 
 	return 0;
 }
@@ -497,11 +502,18 @@ static DEFINE_SIMPLE_DEV_PM_OPS(ocmem_pm_ops, ocmem_suspend, ocmem_resume);
 static const struct ocmem_config ocmem_8226_config = {
 	.num_regions = 1,
 	.macro_size = SZ_128K,
+	.parts = {
+		[OCMEM_GRAPHICS] = { 0, SZ_256K },
+	},
 };
 
 static const struct ocmem_config ocmem_8974_config = {
 	.num_regions = 3,
 	.macro_size = SZ_128K,
+	.parts = {
+		[OCMEM_GRAPHICS] = { 0, SZ_1M },
+		[OCMEM_VIDEO] = { SZ_1M, SZ_512K },
+	},
 };
 
 static const struct of_device_id ocmem_of_match[] = {

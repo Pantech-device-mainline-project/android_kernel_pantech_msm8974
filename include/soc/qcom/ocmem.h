@@ -18,10 +18,8 @@
 enum ocmem_client {
 	/* GMEM clients */
 	OCMEM_GRAPHICS = 0x0,
-	/*
-	 * TODO add more once ocmem_allocate() is clever enough to
-	 * deal with multiple clients.
-	 */
+	/* The video codec, through the OCMEM NoC */
+	OCMEM_VIDEO,
 	OCMEM_CLIENT_MAX,
 };
 
