@@ -427,6 +427,7 @@ static int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 	qcom_icc_bus_aggregate(provider, agg_clk_rate);
 	active_rate = agg_clk_rate[QCOM_SMD_RPM_ACTIVE_STATE];
 	sleep_rate = agg_clk_rate[QCOM_SMD_RPM_SLEEP_STATE];
+	active_rate = max_t(u64, active_rate, qp->min_active_rate);
 
 	ret = qcom_icc_rpm_set(src_qn, src_qn->sum_avg, qp->ignore_enxio);
 	if (ret)
@@ -567,7 +568,8 @@ int qnoc_probe(struct platform_device *pdev)
 		 * sent and the bus stays at its maximum while the processor
 		 * sleeps. The active set stays as handed off until someone asks
 		 * for bandwidth: masters without interconnect paths (SDCC, USB,
-		 * BLSP) rely on it.
+		 * BLSP) rely on it. With a minimum rate it is set like any
+		 * other.
 		 */
 		qp->bus_clk_rate[QCOM_SMD_RPM_SLEEP_STATE] = INT_MAX;
 		qp->active_handoff = true;
@@ -588,6 +590,7 @@ int qnoc_probe(struct platform_device *pdev)
 
 	qp->ignore_enxio = desc->ignore_enxio;
 	qp->keep_alive = desc->keep_alive;
+	qp->min_active_rate = desc->min_active_rate;
 	qp->type = desc->type;
 	qp->qos_offset = desc->qos_offset;
 	qp->qos_stride = desc->qos_stride ?: NOC_QOS_DEFAULT_STRIDE;

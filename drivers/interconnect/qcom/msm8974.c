@@ -270,10 +270,16 @@ static struct qcom_icc_node * const msm8974_bimc_nodes[] = {
 	[BIMC_SLV_AMPSS_L2] = &slv_ampss_l2,
 };
 
+/*
+ * The SDCCs, USB and the BLSPs have no paths. Their minimum rates are the
+ * fastest ones of the peripheral buses at nominal VDDCX, which carry all that
+ * the vendor kernel asks for them, and the memory rate it asks for an eMMC.
+ */
 static const struct qcom_icc_desc msm8974_bimc = {
 	.nodes = msm8974_bimc_nodes,
 	.num_nodes = ARRAY_SIZE(msm8974_bimc_nodes),
 	.bus_clk_desc = &bimc_clk,
+	.min_active_rate = 200000,
 	.get_bw = msm8974_get_bw,
 	.ignore_enxio = true,
 };
@@ -618,6 +624,7 @@ static const struct qcom_icc_desc msm8974_cnoc = {
 	.nodes = msm8974_cnoc_nodes,
 	.num_nodes = ARRAY_SIZE(msm8974_cnoc_nodes),
 	.bus_clk_desc = &bus_2_clk,
+	.min_active_rate = 75000,
 	.get_bw = msm8974_get_bw,
 	.ignore_enxio = true,
 };
@@ -1371,6 +1378,7 @@ static const struct qcom_icc_desc msm8974_pnoc = {
 	.nodes = msm8974_pnoc_nodes,
 	.num_nodes = ARRAY_SIZE(msm8974_pnoc_nodes),
 	.bus_clk_desc = &bus_0_clk,
+	.min_active_rate = 100000,
 	.get_bw = msm8974_get_bw,
 	.keep_alive = true,
 	.ignore_enxio = true,
@@ -1635,6 +1643,7 @@ static const struct qcom_icc_desc msm8974_snoc = {
 	.nodes = msm8974_snoc_nodes,
 	.num_nodes = ARRAY_SIZE(msm8974_snoc_nodes),
 	.bus_clk_desc = &bus_1_clk,
+	.min_active_rate = 200000,
 	.get_bw = msm8974_get_bw,
 	.ignore_enxio = true,
 };

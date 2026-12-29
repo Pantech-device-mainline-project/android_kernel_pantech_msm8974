@@ -65,6 +65,7 @@ struct qcom_icc_provider {
 	u32 bus_clk_rate[QCOM_SMD_RPM_STATE_NUM];
 	const struct rpm_clk_resource *bus_clk_desc;
 	struct clk *bus_clk;
+	u32 min_active_rate;
 	bool keep_alive;
 	bool active_handoff;
 	bool ignore_enxio;
@@ -138,6 +139,8 @@ struct qcom_icc_desc {
 	const struct rpm_clk_resource *bus_clk_desc;
 	const char * const *intf_clocks;
 	size_t num_intf_clocks;
+	/* in kHz, while the processor is awake: for the masters without paths */
+	u32 min_active_rate;
 	bool keep_alive;
 	enum qcom_icc_type type;
 	const struct regmap_config *regmap_cfg;
