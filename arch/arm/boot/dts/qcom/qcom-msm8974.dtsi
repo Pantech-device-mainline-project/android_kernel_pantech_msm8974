@@ -3030,8 +3030,12 @@
 			clocks = <&mmcc VENUS0_VCODEC0_CLK>,
 				 <&mmcc VENUS0_AHB_CLK>,
 				 <&mmcc VENUS0_AXI_CLK>,
-				 <&mmcc VENUS0_OCMEMNOC_CLK>;
-			clock-names = "core", "iface", "bus", "mem";
+				 <&mmcc VENUS0_OCMEMNOC_CLK>,
+				 <&mmcc OCMEMNOC_CLK>;
+			clock-names = "core", "iface", "bus", "mem", "ocmemnoc";
+			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
+			interconnect-names = "video-mem";
+			sram = <&video_sram>;
 			iommus = <&venus_iommu 0>;
 			memory-region = <&venus_region>;
 			status = "disabled";
@@ -3053,6 +3057,10 @@
 
 			gmu_sram: gmu-sram@0 {
 				reg = <0x0 0x100000>;
+			};
+
+			video_sram: video-sram@100000 {
+				reg = <0x100000 0x80000>;
 			};
 		};
 
