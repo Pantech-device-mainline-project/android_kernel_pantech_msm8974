@@ -17,6 +17,7 @@
 #include <linux/power_supply.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/minmax.h>
 #include <linux/slab.h>
 #include <linux/iio/consumer.h>
 
@@ -151,6 +152,8 @@ struct max17040_chip {
 	u32 low_soc_alert;
 	/* some devices return twice the capacity */
 	bool quirk_double_soc;
+	/* State of Charge of an empty and a full battery, in 0.01% */
+	u32 soc_range[2];
 	/* higher 8 bits for 17043+, 16 bits for 17040,41 */
 	u16 rcomp;
 };
@@ -203,6 +206,7 @@ static int max17040_get_vcell(struct max17040_chip *chip)
 
 static int max17040_get_soc(struct max17040_chip *chip)
 {
+	int empty = chip->soc_range[0], full = chip->soc_range[1];
 	u32 soc;
 	int ret;
 
@@ -210,7 +214,9 @@ static int max17040_get_soc(struct max17040_chip *chip)
 	if (ret)
 		return ret;
 
-	return soc >> (chip->quirk_double_soc ? 9 : 8);
+	ret = (soc * 100) >> (chip->quirk_double_soc ? 9 : 8);
+
+	return clamp((ret - empty) * 100 / (full - empty), 0, 100);
 }
 
 static int max17040_get_version(struct max17040_chip *chip)
@@ -247,6 +253,14 @@ static int max17040_get_of_data(struct max17040_chip *chip)
 	if (chip->low_soc_alert <= 0 ||
 	    chip->low_soc_alert > (chip->quirk_double_soc ? 16 : 32)) {
 		dev_err(dev, "maxim,alert-low-soc-level out of bounds\n");
+		return -EINVAL;
+	}
+
+	device_property_read_u32_array(dev, "maxim,soc-range", chip->soc_range,
+				       ARRAY_SIZE(chip->soc_range));
+	if (chip->soc_range[0] >= chip->soc_range[1] ||
+	    chip->soc_range[1] > 10000) {
+		dev_err(dev, "maxim,soc-range out of bounds\n");
 		return -EINVAL;
 	}
 
@@ -485,6 +499,7 @@ static int max17040_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	chip->client = client;
+	chip->soc_range[1] = 10000;
 	chip->regmap = devm_regmap_init_i2c(client, &max17040_regmap);
 	if (IS_ERR(chip->regmap))
 		return PTR_ERR(chip->regmap);
