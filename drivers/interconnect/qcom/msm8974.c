@@ -37,6 +37,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 
 #include "icc-rpm.h"
@@ -623,6 +624,10 @@ static struct qcom_icc_node mas_graphics_3d = {
 	.buswidth = 16,
 	.mas_rpm_id = 6,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 2,
+	.qos.aux_qos_port = 3,
 	.num_links = ARRAY_SIZE(mas_graphics_3d_links),
 	.links = mas_graphics_3d_links,
 };
@@ -637,6 +642,9 @@ static struct qcom_icc_node mas_jpeg = {
 	.buswidth = 16,
 	.mas_rpm_id = 7,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 0,
 	.num_links = ARRAY_SIZE(mas_jpeg_links),
 	.links = mas_jpeg_links,
 };
@@ -659,6 +667,9 @@ static struct qcom_icc_node mas_mdp_port0 = {
 	.ib_coeff = 140,
 	.mas_rpm_id = 8,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 1,
 	.num_links = ARRAY_SIZE(mas_mdp_port0_links),
 	.links = mas_mdp_port0_links,
 };
@@ -669,6 +680,9 @@ static struct qcom_icc_node mas_video_p0 = {
 	.buswidth = 16,
 	.mas_rpm_id = 9,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 4,
 };
 
 static struct qcom_icc_node mas_video_p1 = {
@@ -677,6 +691,9 @@ static struct qcom_icc_node mas_video_p1 = {
 	.buswidth = 16,
 	.mas_rpm_id = 10,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 5,
 };
 
 static const u16 mas_vfe_links[] = {
@@ -689,6 +706,9 @@ static struct qcom_icc_node mas_vfe = {
 	.buswidth = 16,
 	.mas_rpm_id = 11,
 	.slv_rpm_id = -1,
+	.qos.ap_owned = true,
+	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
+	.qos.qos_port = 6,
 	.num_links = ARRAY_SIZE(mas_vfe_links),
 	.links = mas_vfe_links,
 };
@@ -854,9 +874,20 @@ static struct qcom_icc_node * const msm8974_mnoc_nodes[] = {
 	[MNOC_SLV_SERVICE_MNOC] = &slv_service_mnoc,
 };
 
+static const struct regmap_config msm8974_mnoc_regmap_config = {
+	.reg_bits = 32,
+	.reg_stride = 4,
+	.val_bits = 32,
+	.max_register = 0x3ffc,
+	.fast_io = true,
+};
+
 static const struct qcom_icc_desc msm8974_mnoc = {
 	.nodes = msm8974_mnoc_nodes,
 	.num_nodes = ARRAY_SIZE(msm8974_mnoc_nodes),
+	.regmap_cfg = &msm8974_mnoc_regmap_config,
+	.qos_offset = 0x3000,
+	.qos_stride = 0x80,
 	.get_bw = msm8974_get_bw,
 	.ignore_enxio = true,
 };
