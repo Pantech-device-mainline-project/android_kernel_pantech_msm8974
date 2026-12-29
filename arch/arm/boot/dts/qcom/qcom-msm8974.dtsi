@@ -7,6 +7,7 @@
 #include <dt-bindings/clock/qcom,rpmcc.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interconnect/qcom,msm8974.h>
+#include <dt-bindings/interconnect/qcom,rpm-icc.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/reset/qcom,gcc-msm8974.h>
@@ -534,62 +535,75 @@
 	 * VDDCX: nominal up to 1113.6 MHz, super turbo above. (The vendor
 	 * kernel lets VDDCX go down to SVS for a cache up to 652.8 MHz; that
 	 * is left out as long as not every user of the rail votes for it.)
+	 * The bandwidth is what the vendor kernel asks of the memory for the
+	 * cores that run with the cache at that rate.
 	 */
 	l2_opp_table: opp-table-l2 {
 		compatible = "operating-points-v2";
 
 		l2_opp_300000000: opp-300000000 {
 			opp-hz = /bits/ 64 <300000000>;
+			opp-peak-kBps = <600000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_422400000: opp-422400000 {
 			opp-hz = /bits/ 64 <422400000>;
+			opp-peak-kBps = <1200000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_499200000: opp-499200000 {
 			opp-hz = /bits/ 64 <499200000>;
+			opp-peak-kBps = <1600000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_576000000: opp-576000000 {
 			opp-hz = /bits/ 64 <576000000>;
+			opp-peak-kBps = <2456000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_960000000: opp-960000000 {
 			opp-hz = /bits/ 64 <960000000>;
+			opp-peak-kBps = <3680000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_1036800000: opp-1036800000 {
 			opp-hz = /bits/ 64 <1036800000>;
+			opp-peak-kBps = <3680000>;
 			required-opps = <&rpmpd_opp_nom>;
 		};
 
 		l2_opp_1267200000: opp-1267200000 {
 			opp-hz = /bits/ 64 <1267200000>;
+			opp-peak-kBps = <4912000>;
 			required-opps = <&rpmpd_opp_super_turbo>;
 		};
 
 		l2_opp_1497600000: opp-1497600000 {
 			opp-hz = /bits/ 64 <1497600000>;
+			opp-peak-kBps = <4912000>;
 			required-opps = <&rpmpd_opp_super_turbo>;
 		};
 
 		l2_opp_1574400000: opp-1574400000 {
 			opp-hz = /bits/ 64 <1574400000>;
+			opp-peak-kBps = <6400000>;
 			required-opps = <&rpmpd_opp_super_turbo>;
 		};
 
 		l2_opp_1651200000: opp-1651200000 {
 			opp-hz = /bits/ 64 <1651200000>;
+			opp-peak-kBps = <6400000>;
 			required-opps = <&rpmpd_opp_super_turbo>;
 		};
 
 		l2_opp_1728000000: opp-1728000000 {
 			opp-hz = /bits/ 64 <1728000000>;
+			opp-peak-kBps = <7448000>;
 			required-opps = <&rpmpd_opp_super_turbo>;
 		};
 	};
@@ -1717,7 +1731,7 @@
 		bimc: interconnect@fc380000 {
 			reg = <0xfc380000 0x6a000>;
 			compatible = "qcom,msm8974-bimc";
-			#interconnect-cells = <1>;
+			#interconnect-cells = <2>;
 		};
 
 		gcc: clock-controller@fc400000 {
@@ -2617,7 +2631,8 @@
 					 <&mmcc MDSS_VSYNC_CLK>;
 				clock-names = "iface", "bus", "core", "vsync";
 
-				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
+				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0
+						 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 				interconnect-names = "mdp0-mem";
 
 				iommus = <&mdp_iommu 0>;
@@ -2938,7 +2953,8 @@
 			power-domains = <&mmcc OXILICX_GDSC>;
 			operating-points-v2 = <&gpu_opp_table>;
 
-			interconnects = <&mmssnoc MNOC_MAS_GRAPHICS_3D &bimc BIMC_SLV_EBI_CH0>,
+			interconnects = <&mmssnoc MNOC_MAS_GRAPHICS_3D
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>,
 					<&ocmemnoc OCMEM_VNOC_MAS_GFX3D &ocmemnoc OCMEM_SLV_OCMEM>;
 			interconnect-names = "gfx-mem", "ocmem";
 
@@ -3033,7 +3049,8 @@
 				 <&mmcc VENUS0_OCMEMNOC_CLK>,
 				 <&mmcc OCMEMNOC_CLK>;
 			clock-names = "core", "iface", "bus", "mem", "ocmemnoc";
-			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0 &bimc BIMC_SLV_EBI_CH0>;
+			interconnects = <&mmssnoc MNOC_MAS_VIDEO_P0
+					 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 			interconnect-names = "video-mem";
 			sram = <&video_sram>;
 			iommus = <&venus_iommu 0>;

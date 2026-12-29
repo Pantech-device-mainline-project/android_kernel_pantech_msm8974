@@ -297,7 +297,8 @@
 		interrupts = <GIC_SPI 57 IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "vfe";
 		vdd-supply = <&gdsc_vfe>;
-		interconnects = <&mmssnoc MNOC_MAS_VFE &bimc BIMC_SLV_EBI_CH0>;
+		interconnects = <&mmssnoc MNOC_MAS_VFE
+				 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 		clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
 			 <&mmcc VFE0_CLK_SRC>,
 			 <&mmcc CAMSS_VFE_VFE0_CLK>,
@@ -320,7 +321,8 @@
 		interrupts = <GIC_SPI 58 IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "vfe";
 		vdd-supply = <&gdsc_vfe>;
-		interconnects = <&mmssnoc MNOC_MAS_VFE &bimc BIMC_SLV_EBI_CH0>;
+		interconnects = <&mmssnoc MNOC_MAS_VFE
+				 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 		clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
 			 <&mmcc VFE1_CLK_SRC>,
 			 <&mmcc CAMSS_VFE_VFE1_CLK>,
@@ -336,7 +338,8 @@
 	qcom,jpeg@fda1c000 {
 		cell-index = <0>;
 		compatible = "qcom,jpeg";
-		interconnects = <&mmssnoc MNOC_MAS_JPEG &bimc BIMC_SLV_EBI_CH0>;
+		interconnects = <&mmssnoc MNOC_MAS_JPEG
+				 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 		reg = <0xfda1c000 0x400>;
 		reg-names = "jpeg";
 		interrupts = <GIC_SPI 59 IRQ_TYPE_EDGE_RISING>;
@@ -353,7 +356,8 @@
 	qcom,jpeg@fda20000 {
 		cell-index = <1>;
 		compatible = "qcom,jpeg";
-		interconnects = <&mmssnoc MNOC_MAS_JPEG &bimc BIMC_SLV_EBI_CH0>;
+		interconnects = <&mmssnoc MNOC_MAS_JPEG
+				 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 		reg = <0xfda20000 0x400>;
 		reg-names = "jpeg";
 		interrupts = <GIC_SPI 60 IRQ_TYPE_EDGE_RISING>;
@@ -370,7 +374,8 @@
 	qcom,jpeg@fda24000 {
 		cell-index = <2>;
 		compatible = "qcom,jpeg";
-		interconnects = <&mmssnoc MNOC_MAS_JPEG &bimc BIMC_SLV_EBI_CH0>;
+		interconnects = <&mmssnoc MNOC_MAS_JPEG
+				 &bimc BIMC_SLV_EBI_CH0 RPM_ALWAYS_TAG>;
 		reg = <0xfda24000 0x400>;
 		reg-names = "jpeg";
 		interrupts = <GIC_SPI 61 IRQ_TYPE_EDGE_RISING>;

@@ -831,6 +831,8 @@
 	clocks = <&kraitcc 4>;
 	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
 	operating-points-v2 = <&l2_opp_table>;
+	interconnects = <&bimc BIMC_MAS_AMPSS_M0 RPM_ACTIVE_TAG
+			 &bimc BIMC_SLV_EBI_CH0 RPM_ACTIVE_TAG>;
 };
 
 /*
