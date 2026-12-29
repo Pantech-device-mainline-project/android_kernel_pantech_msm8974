@@ -167,6 +167,8 @@ struct msm_isp_buf_mgr {
 int msm_isp_create_isp_buf_mgr(struct msm_isp_buf_mgr *buf_mgr,
 	struct msm_sd_req_vb2_q *vb2_ops, struct msm_iova_layout *iova_layout);
 
+void msm_isp_buf_set_private(struct msm_isp_buf_mgr *buf_mgr,
+	uint32_t bufq_handle);
 int msm_isp_buf_share_resync(struct msm_isp_buf_mgr *buf_mgr,
 	uint32_t bufq_handle, uint32_t id);
 

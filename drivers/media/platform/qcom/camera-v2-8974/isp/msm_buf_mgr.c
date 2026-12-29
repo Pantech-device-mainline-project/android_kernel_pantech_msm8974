@@ -803,6 +803,24 @@ static int msm_isp_get_buf_src(struct msm_isp_buf_mgr *buf_mgr,
 }
 
 /*
+ * Userspace asks for buffers shared by both VFEs for all streams of a session
+ * that uses both, also for a stream that runs on one of them. The other would
+ * never be done with those.
+ */
+void msm_isp_buf_set_private(struct msm_isp_buf_mgr *buf_mgr,
+	uint32_t bufq_handle)
+{
+	struct msm_isp_bufq *bufq = msm_isp_get_bufq(buf_mgr, bufq_handle);
+	unsigned long flags;
+
+	if (!bufq)
+		return;
+	spin_lock_irqsave(&bufq->bufq_lock, flags);
+	bufq->buf_type = ISP_PRIVATE_BUF;
+	spin_unlock_irqrestore(&bufq->bufq_lock, flags);
+}
+
+/*
  * With a frame split over both VFEs, the camera daemon starts a stream on the
  * second VFE while the CAMIFs run only once its start on the first took
  * effect, two frames later. The first VFE takes buffers for the frames it

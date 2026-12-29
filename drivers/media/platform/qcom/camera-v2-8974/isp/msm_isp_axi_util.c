@@ -368,6 +368,15 @@ int msm_isp_axi_check_stream_state(
 			rc = msm_isp_axi_get_bufq_handles(vfe_dev, stream_info);
 			if (rc)
 				break;
+			if (stream_info->stream_src >= RDI_INTF_0) {
+				msm_isp_buf_set_private(vfe_dev->buf_mgr,
+					stream_info->bufq_handle);
+				if (stream_info->bufq_scratch_handle)
+					msm_isp_buf_set_private(
+						vfe_dev->buf_mgr,
+						stream_info->
+						bufq_scratch_handle);
+			}
 		}
 	}
 	return rc;
@@ -493,7 +502,11 @@ static void msm_isp_request_frame(struct vfe_device *vfe_dev, int stream_idx)
 		partner = vfe_devices[!id];
 
 	spin_lock_irqsave(&dual_start_lock, flags);
-	if (!partner || !msm_isp_dual_running(vfe_dev)) {
+	if (vfe_dev->axi_data.stream_info[stream_idx].stream_src >=
+		RDI_INTF_0) {
+		/* Never split over both VFEs */
+		vfe_dev->axi_data.stream_info[stream_idx].request_frame = 1;
+	} else if (!partner || !msm_isp_dual_running(vfe_dev)) {
 		dual_request_credit[0][stream_idx] = 0;
 		dual_request_credit[1][stream_idx] = 0;
 		vfe_dev->axi_data.stream_info[stream_idx].request_frame = 1;
@@ -605,9 +618,31 @@ static unsigned long msm_isp_next_pix_frame_id(struct vfe_device *vfe_dev)
 	return frame_id;
 }
 
+/*
+ * An RDI stream next to a pixel one takes the frames of the same sensor, so
+ * number them the same.
+ */
+static uint32_t msm_isp_stream_frame_id(struct vfe_device *vfe_dev,
+	struct msm_vfe_axi_stream *stream_info)
+{
+	struct msm_vfe_src_info *src_info = vfe_dev->axi_data.src_info;
+
+	if (src_info[VFE_PIX_0].active)
+		return src_info[VFE_PIX_0].frame_id;
+	return src_info[SRC_TO_INTF(stream_info->stream_src)].frame_id;
+}
+
 void msm_isp_sof_notify(struct vfe_device *vfe_dev,
 	enum msm_vfe_input_src frame_src, struct msm_isp_timestamp *ts) {
 	struct msm_isp_event_data sof_event;
+
+	/* Userspace counts on one start of frame for each frame of a VFE */
+	if (frame_src != VFE_PIX_0 &&
+		vfe_dev->axi_data.src_info[VFE_PIX_0].active) {
+		vfe_dev->axi_data.src_info[frame_src].frame_id =
+			vfe_dev->axi_data.src_info[VFE_PIX_0].frame_id;
+		return;
+	}
 
 	vfe_dev->skip_ping_pong_cfg = 0;
 	if (vfe_dev->skip_isp_send_event) {
@@ -723,6 +758,10 @@ void msm_isp_calculate_bandwidth(
 	} else {
 		int rdi = SRC_TO_INTF(stream_info->stream_src);
 		stream_info->bandwidth = axi_data->src_info[rdi].pixel_clock;
+		/* Userspace gives none: it is the sensor of the pixel path */
+		if (!stream_info->bandwidth)
+			stream_info->bandwidth =
+				axi_data->src_info[VFE_PIX_0].pixel_clock;
 	}
 }
 
@@ -980,8 +1019,7 @@ static void msm_isp_process_frame_drop(struct vfe_device *vfe_dev,
 	struct msm_isp_timestamp *ts)
 {
 	struct msm_isp_event_data buf_event;
-	uint32_t frame_id = vfe_dev->axi_data.
-		src_info[SRC_TO_INTF(stream_info->stream_src)].frame_id;
+	uint32_t frame_id = msm_isp_stream_frame_id(vfe_dev, stream_info);
 
 	buf_event.frame_id = frame_id;
 	buf_event.timestamp = ts->buf_time;
@@ -1009,8 +1047,7 @@ static void msm_isp_process_done_buf(struct vfe_device *vfe_dev,
 		return;
 	}
 
-	frame_id = vfe_dev->axi_data.
-		src_info[SRC_TO_INTF(stream_info->stream_src)].frame_id;
+	frame_id = msm_isp_stream_frame_id(vfe_dev, stream_info);
 
 	if (buf && ts) {
 		rc = vfe_dev->buf_mgr->ops->get_buf_src(vfe_dev->buf_mgr,
@@ -1364,6 +1401,28 @@ static int msm_isp_start_axi_stream(struct vfe_device *vfe_dev,
 	return rc;
 }
 
+/*
+ * Stopping the CAMIF at once resets the VFE, and with it the RDI streams that
+ * still run. No interrupt comes for them any more that a later stop could wait
+ * for, so stop them here.
+ */
+static void msm_isp_stop_reset_rdi_streams(struct vfe_device *vfe_dev)
+{
+	struct msm_vfe_axi_stream *stream_info;
+	int i;
+
+	for (i = 0; i < MAX_NUM_STREAM; i++) {
+		stream_info = &vfe_dev->axi_data.stream_info[i];
+		if (stream_info->stream_src < RDI_INTF_0 ||
+			stream_info->state != ACTIVE)
+			continue;
+		stream_info->state = STOP_PENDING;
+		msm_isp_axi_stream_enable_cfg(vfe_dev, stream_info);
+		stream_info->state = INACTIVE;
+		msm_isp_deinit_stream_ping_pong_reg(vfe_dev, stream_info);
+	}
+}
+
 static int msm_isp_stop_axi_stream(struct vfe_device *vfe_dev,
 			struct msm_vfe_axi_stream_cfg_cmd *stream_cfg_cmd,
 			enum msm_isp_camif_update_state camif_update)
@@ -1420,6 +1479,8 @@ static int msm_isp_stop_axi_stream(struct vfe_device *vfe_dev,
 	else if (camif_update == DISABLE_CAMIF_IMMEDIATELY)
 		vfe_dev->hw_info->vfe_ops.core_ops.
 			update_camif_state(vfe_dev, DISABLE_CAMIF_IMMEDIATELY);
+	if (camif_update == DISABLE_CAMIF_IMMEDIATELY)
+		msm_isp_stop_reset_rdi_streams(vfe_dev);
 	msm_isp_update_camif_output_count(vfe_dev, stream_cfg_cmd);
 
 	for (i = 0; i < stream_cfg_cmd->num_streams; i++) {
