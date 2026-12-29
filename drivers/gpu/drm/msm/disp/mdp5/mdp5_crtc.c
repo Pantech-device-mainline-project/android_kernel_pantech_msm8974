@@ -816,12 +816,14 @@ static u32 mdp5_plane_prefill_bytes(const struct mdp5_cfg_hw *hw_cfg,
  * The memory bandwidth of the planes in kB/s, as the vendor
  * mdss_mdp_perf_bw_check(): what the planes on the same lines fetch together,
  * or what all of them prefill in the vertical blanking of a video mode panel
- * if that is more.
+ * if that is more. @vote is what to ask of the memory for it: the margins are
+ * those of the vendor kernel, which asks for four times the bandwidth on
+ * average over the two channels of the memory.
  */
 static u64 mdp5_crtc_bandwidth(const struct mdp5_cfg_hw *hw_cfg,
 			       const struct drm_display_mode *mode,
 			       const struct plane_state *pstates, int cnt,
-			       bool cmd_mode)
+			       bool cmd_mode, struct mdp5_bw *vote)
 {
 	u32 vblank = mode->vtotal - mode->vsync_start;
 	u64 max_bytes = 0, prefill = 0;
@@ -845,10 +847,19 @@ static u64 mdp5_crtc_bandwidth(const struct mdp5_cfg_hw *hw_cfg,
 							    &pstates[i].state->base);
 	}
 
-	if (vblank)
-		max_bytes = max(max_bytes, div_u64(prefill, vblank));
+	prefill = vblank ? div_u64(prefill, vblank) : 0;
 
-	return div_u64(max_bytes * mode->clock, mode->htotal);
+	max_bytes = div_u64(max_bytes * mode->clock, mode->htotal);
+	prefill = div_u64(prefill * mode->clock, mode->htotal);
+
+	if (cmd_mode)
+		vote->peak = max_bytes;
+	else
+		vote->peak = max(div_u64(max_bytes * 7, 4),
+				 div_u64(prefill * 21, 10));
+	vote->avg = vote->peak * 2;
+
+	return max(max_bytes, prefill);
 }
 
 static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
@@ -877,6 +888,9 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 
 	hw_cfg = mdp5_cfg_get_hw_config(mdp5_kms->cfg);
 	mdp5_cstate->core_clk_rate = 0;
+	/* no planes: the vendor kernel asks for as much to keep the bus on */
+	mdp5_cstate->bw.avg = SZ_16K;
+	mdp5_cstate->bw.peak = SZ_16K;
 
 	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, crtc_state) {
 		struct mdp5_plane_state *mdp5_pstate =
@@ -920,7 +934,8 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
 	/* more than the memory delivers in time: the panel would go black */
 	max_bw = cmd_mode ? hw_cfg->perf.max_bw_cmd : hw_cfg->perf.max_bw_video;
 	if (max_bw) {
-		u64 bw = mdp5_crtc_bandwidth(hw_cfg, mode, pstates, cnt, cmd_mode);
+		u64 bw = mdp5_crtc_bandwidth(hw_cfg, mode, pstates, cnt, cmd_mode,
+					     &mdp5_cstate->bw);
 
 		if (bw > max_bw) {
 			DRM_DEBUG_ATOMIC("%s: needs %llu of %u kB/s\n",
@@ -1294,6 +1309,8 @@ mdp5_crtc_atomic_print_state(struct drm_printer *p,
 
 	drm_printf(p, "\tcmd_mode=%d\n", mdp5_cstate->cmd_mode);
 	drm_printf(p, "\tcore_clk_rate=%lu\n", mdp5_cstate->core_clk_rate);
+	drm_printf(p, "\tbandwidth=%u,%u\n", mdp5_cstate->bw.avg,
+		   mdp5_cstate->bw.peak);
 }
 
 static struct drm_crtc_state *

@@ -174,6 +174,35 @@ static void mdp5_core_clk_update(struct mdp5_kms *mdp5_kms)
 	mdp5_kms->core_clk_cur = rate;
 }
 
+/* Asks the memory for what the CRTCs need, in steps of 64 MB/s as downstream */
+static void mdp5_bw_update(struct mdp5_kms *mdp5_kms)
+{
+	struct mdp5_bw bw = {};
+	int i, ret;
+
+	lockdep_assert_held(&mdp5_kms->core_clk_lock);
+
+	for (i = 0; i < MDP5_MAX_CRTCS; i++) {
+		bw.avg += max(mdp5_kms->bw_req[i].avg, mdp5_kms->bw_hold[i].avg);
+		bw.peak += max(mdp5_kms->bw_req[i].peak, mdp5_kms->bw_hold[i].peak);
+	}
+	bw.avg = ALIGN(bw.avg, SZ_64K);
+	bw.peak = ALIGN(bw.peak, SZ_64K);
+
+	if (bw.avg == mdp5_kms->bw_cur.avg && bw.peak == mdp5_kms->bw_cur.peak)
+		return;
+
+	ret = icc_set_bw(mdp5_kms->mem_path, bw.avg, bw.peak);
+	if (ret) {
+		dev_err_ratelimited(&mdp5_kms->pdev->dev,
+				    "memory bandwidth %u, %u kB/s: %d\n",
+				    bw.avg, bw.peak, ret);
+		return;
+	}
+
+	mdp5_kms->bw_cur = bw;
+}
+
 static int mdp5_disable(struct mdp5_kms *mdp5_kms);
 static int mdp5_enable(struct mdp5_kms *mdp5_kms);
 
@@ -271,6 +300,23 @@ static void mdp5_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *s
 		mutex_unlock(&mdp5_kms->core_clk_lock);
 	}
 
+	if (mdp5_kms->bw_scaling) {
+		mutex_lock(&mdp5_kms->core_clk_lock);
+		for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+			struct mdp5_bw *req = &mdp5_kms->bw_req[i];
+			struct mdp5_bw *hold = &mdp5_kms->bw_hold[i];
+
+			hold->avg = max(hold->avg, req->avg);
+			hold->peak = max(hold->peak, req->peak);
+			if (crtc_state->active)
+				*req = to_mdp5_crtc_state(crtc_state)->bw;
+			else
+				*req = (struct mdp5_bw){};
+		}
+		mdp5_bw_update(mdp5_kms);
+		mutex_unlock(&mdp5_kms->core_clk_lock);
+	}
+
 	global_state = mdp5_get_existing_global_state(mdp5_kms);
 
 	if (mdp5_kms->smp)
@@ -310,6 +356,17 @@ static void mdp5_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 			if (crtc_mask & BIT(i))
 				mdp5_kms->core_clk_hold[i] = 0;
 		mdp5_core_clk_update(mdp5_kms);
+		mutex_unlock(&mdp5_kms->core_clk_lock);
+	}
+
+	if (mdp5_kms->bw_scaling) {
+		int i;
+
+		mutex_lock(&mdp5_kms->core_clk_lock);
+		for (i = 0; i < MDP5_MAX_CRTCS; i++)
+			if (crtc_mask & BIT(i))
+				mdp5_kms->bw_hold[i] = (struct mdp5_bw){};
+		mdp5_bw_update(mdp5_kms);
 		mutex_unlock(&mdp5_kms->core_clk_lock);
 	}
 }
@@ -920,6 +977,13 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
 	if (ret)
 		goto fail;
 
+	/* the first commit lets go of what the probe asked for */
+	if (mdp5_kms->mem_path && config->hw->perf.max_bw_cmd) {
+		mdp5_kms->bw_hold[0].peak = MBps_to_icc(6400);
+		mdp5_kms->bw_cur = mdp5_kms->bw_hold[0];
+		mdp5_kms->bw_scaling = true;
+	}
+
 	/*
 	 * Some chipsets have a Shared Memory Pool (SMP), while others
 	 * have dedicated latency buffering per source pipe instead;
@@ -959,7 +1023,8 @@ fail:
 	return ret;
 }
 
-static int mdp5_setup_interconnect(struct platform_device *pdev)
+static int mdp5_setup_interconnect(struct platform_device *pdev,
+				   struct mdp5_kms *mdp5_kms)
 {
 	struct icc_path *path0 = msm_icc_get(&pdev->dev, "mdp0-mem");
 	struct icc_path *path1 = msm_icc_get(&pdev->dev, "mdp1-mem");
@@ -980,6 +1045,7 @@ static int mdp5_setup_interconnect(struct platform_device *pdev)
 	}
 
 	icc_set_bw(path0, 0, MBps_to_icc(6400));
+	mdp5_kms->mem_path = path0;
 
 	if (!IS_ERR_OR_NULL(path1))
 		icc_set_bw(path1, 0, MBps_to_icc(6400));
@@ -1004,7 +1070,7 @@ static int mdp5_dev_probe(struct platform_device *pdev)
 	if (!mdp5_kms)
 		return -ENOMEM;
 
-	ret = mdp5_setup_interconnect(pdev);
+	ret = mdp5_setup_interconnect(pdev, mdp5_kms);
 	if (ret)
 		return ret;
 

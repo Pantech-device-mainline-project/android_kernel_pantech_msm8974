@@ -19,6 +19,12 @@
 
 #define MDP5_MAX_CRTCS	8
 
+/* memory bandwidth in kB/s */
+struct mdp5_bw {
+	u32 avg;
+	u32 peak;
+};
+
 struct mdp5_kms {
 	struct mdp_kms base;
 
@@ -74,6 +80,16 @@ struct mdp5_kms {
 	unsigned long core_clk_cur;
 	unsigned long core_clk_req[MDP5_MAX_CRTCS];
 	unsigned long core_clk_hold[MDP5_MAX_CRTCS];
+
+	/*
+	 * The same for the memory bandwidth in kB/s, if the chip has the
+	 * numbers for it (bw_scaling)
+	 */
+	struct icc_path *mem_path;
+	bool bw_scaling;
+	struct mdp5_bw bw_cur;
+	struct mdp5_bw bw_req[MDP5_MAX_CRTCS];
+	struct mdp5_bw bw_hold[MDP5_MAX_CRTCS];
 
 	/*
 	 * lock to protect access to global resources: ie., following register:
@@ -148,6 +164,9 @@ struct mdp5_crtc_state {
 
 	/* the core clock the visible planes need, in Hz */
 	unsigned long core_clk_rate;
+
+	/* the memory bandwidth they need */
+	struct mdp5_bw bw;
 
 	/* should we not write CTL[n].START register on flush?  If the
 	 * encoder has changed this is set to true, since encoder->enable()
