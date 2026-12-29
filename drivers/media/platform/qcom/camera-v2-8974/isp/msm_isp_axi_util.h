@@ -44,7 +44,8 @@ int msm_isp_update_axi_stream(struct vfe_device *vfe_dev, void *arg);
 
 void msm_isp_axi_stream_update(struct vfe_device *vfe_dev);
 
-void msm_isp_update_framedrop_reg(struct vfe_device *vfe_dev);
+void msm_isp_update_framedrop_reg(struct vfe_device *vfe_dev,
+	uint32_t intf_mask);
 void msm_isp_register_vfe(struct vfe_device *vfe_dev);
 
 void msm_isp_sof_notify(struct vfe_device *vfe_dev,

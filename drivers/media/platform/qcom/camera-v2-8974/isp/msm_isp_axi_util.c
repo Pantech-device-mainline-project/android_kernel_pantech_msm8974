@@ -382,7 +382,8 @@ int msm_isp_axi_check_stream_state(
 	return rc;
 }
 
-void msm_isp_update_framedrop_reg(struct vfe_device *vfe_dev)
+void msm_isp_update_framedrop_reg(struct vfe_device *vfe_dev,
+	uint32_t intf_mask)
 {
 	int i;
 	struct msm_vfe_axi_shared_data *axi_data = &vfe_dev->axi_data;
@@ -390,6 +391,9 @@ void msm_isp_update_framedrop_reg(struct vfe_device *vfe_dev)
 	for (i = 0; i < MAX_NUM_STREAM; i++) {
 		stream_info = &axi_data->stream_info[i];
 		if (stream_info->state != ACTIVE)
+			continue;
+		/* Only the interface of a stream brings it a frame */
+		if (!(intf_mask & BIT(SRC_TO_INTF(stream_info->stream_src))))
 			continue;
 
 		if (stream_info->runtime_framedrop_update) {
