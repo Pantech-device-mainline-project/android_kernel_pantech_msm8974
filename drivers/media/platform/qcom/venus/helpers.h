@@ -22,6 +22,7 @@ void venus_helper_buffers_done(struct venus_inst *inst, unsigned int type,
 int venus_helper_vb2_buf_init(struct vb2_buffer *vb);
 int venus_helper_vb2_buf_prepare(struct vb2_buffer *vb);
 void venus_helper_vb2_buf_queue(struct vb2_buffer *vb);
+void venus_helper_stop_session(struct venus_inst *inst);
 void venus_helper_vb2_stop_streaming(struct vb2_queue *q);
 int venus_helper_vb2_start_streaming(struct venus_inst *inst);
 void venus_helper_vb2_queue_error(struct venus_inst *inst);
@@ -58,9 +59,18 @@ int venus_helper_get_out_fmts(struct venus_inst *inst, u32 fmt, u32 *out_fmt,
 			      u32 *out2_fmt, bool ubwc);
 bool venus_helper_check_format(struct venus_inst *inst, u32 v4l2_pixfmt);
 int venus_helper_alloc_dpb_bufs(struct venus_inst *inst);
+void venus_helper_dma_block(void);
+void venus_helper_dma_unblock(void);
+void venus_helper_wait_hw_off(struct venus_inst *inst);
+void *venus_helper_dma_alloc(struct venus_inst *inst, size_t size,
+			     dma_addr_t *da, unsigned long attrs);
+void venus_helper_dma_free(struct venus_inst *inst, size_t size, void *va,
+			   dma_addr_t da, unsigned long attrs);
+void venus_helper_init_mem_ops(struct vb2_mem_ops *ops);
 int venus_helper_free_dpb_bufs(struct venus_inst *inst);
 int venus_helper_intbufs_alloc(struct venus_inst *inst);
-int venus_helper_intbufs_free(struct venus_inst *inst);
+int venus_helper_intbufs_unset(struct venus_inst *inst);
+void venus_helper_intbufs_free(struct venus_inst *inst);
 void venus_helper_intbufs_free_scratch(struct venus_inst *inst);
 int venus_helper_intbufs_realloc(struct venus_inst *inst);
 int venus_helper_queue_dpb_bufs(struct venus_inst *inst);

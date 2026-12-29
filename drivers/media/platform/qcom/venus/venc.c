@@ -1216,6 +1216,8 @@ static void venc_buf_cleanup(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
 
+	venus_helper_wait_hw_off(inst);
+
 	mutex_lock(&inst->lock);
 	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		if (!list_empty(&inst->registeredbufs))
@@ -1410,8 +1412,10 @@ static void venc_stop_streaming(struct vb2_queue *q)
 	 * the session writes to the hardware: power it up first.
 	 */
 	venc_pm_get(inst);
-	venus_helper_vb2_stop_streaming(q);
+	venus_helper_stop_session(inst);
 	venc_pm_put(inst, true);
+
+	venus_helper_vb2_stop_streaming(q);
 }
 
 static const struct vb2_ops venc_vb2_ops = {
@@ -1507,7 +1511,7 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->ops = &venc_vb2_ops;
-	src_vq->mem_ops = &vb2_dma_contig_memops;
+	src_vq->mem_ops = &inst->core->mem_ops;
 	src_vq->drv_priv = inst;
 	src_vq->buf_struct_size = sizeof(struct venus_buffer);
 	src_vq->allow_zero_bytesused = 1;
@@ -1524,7 +1528,7 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->io_modes = VB2_MMAP | VB2_USERPTR | VB2_DMABUF;
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->ops = &venc_vb2_ops;
-	dst_vq->mem_ops = &vb2_dma_contig_memops;
+	dst_vq->mem_ops = &inst->core->mem_ops;
 	dst_vq->drv_priv = inst;
 	dst_vq->buf_struct_size = sizeof(struct venus_buffer);
 	dst_vq->allow_zero_bytesused = 1;
@@ -1625,10 +1629,8 @@ static int venc_close(struct file *file)
 {
 	struct venus_inst *inst = to_inst(file);
 
-	venc_pm_get(inst);
 	venus_close_common(inst, file);
 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
-	venc_pm_put(inst, false);
 
 	kfree(inst);
 	return 0;

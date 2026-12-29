@@ -1479,9 +1479,9 @@ static void vdec_free_prime_buf(struct venus_inst *inst)
 	if (!inst->prime_va)
 		return;
 
-	dma_free_attrs(inst->core->dev, inst->prime_size, inst->prime_va,
-		       inst->prime_da, DMA_ATTR_WRITE_COMBINE |
-		       DMA_ATTR_NO_KERNEL_MAPPING);
+	venus_helper_dma_free(inst, inst->prime_size, inst->prime_va,
+			      inst->prime_da, DMA_ATTR_WRITE_COMBINE |
+			      DMA_ATTR_NO_KERNEL_MAPPING);
 	inst->prime_va = NULL;
 }
 
@@ -1497,10 +1497,9 @@ static int vdec_prime_output(struct venus_inst *inst)
 					       inst->width, inst->height);
 	int ret;
 
-	inst->prime_va = dma_alloc_attrs(inst->core->dev, size,
-					 &inst->prime_da, GFP_KERNEL,
-					 DMA_ATTR_WRITE_COMBINE |
-					 DMA_ATTR_NO_KERNEL_MAPPING);
+	inst->prime_va = venus_helper_dma_alloc(inst, size, &inst->prime_da,
+						DMA_ATTR_WRITE_COMBINE |
+						DMA_ATTR_NO_KERNEL_MAPPING);
 	if (!inst->prime_va)
 		return -ENOMEM;
 
@@ -1533,7 +1532,7 @@ static void vdec_session_end(struct venus_inst *inst)
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = venus_helper_unregister_bufs(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
-	ret = venus_helper_intbufs_free(inst);
+	ret = venus_helper_intbufs_unset(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = hfi_session_deinit(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
@@ -1543,7 +1542,12 @@ static void vdec_session_end(struct venus_inst *inst)
 
 	if (abort)
 		hfi_session_abort(inst);
+}
 
+/* Without the power, see venus_helper_wait_hw_off() */
+static void vdec_session_free(struct venus_inst *inst)
+{
+	venus_helper_intbufs_free(inst);
 	venus_helper_free_dpb_bufs(inst);
 	vdec_free_prime_buf(inst);
 	inst->fw_has_output = false;
@@ -1579,6 +1583,7 @@ static int vdec_stop_output(struct venus_inst *inst)
 		 */
 		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
 		vdec_session_end(inst);
+		vdec_session_free(inst);
 		vdec_drop_source_change(inst);
 		return ret;
 	}
@@ -1616,6 +1621,7 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 	else
 		ret = vdec_stop_output(inst);
 
+	venus_helper_wait_hw_off(inst);
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
 
 	/*
@@ -1650,6 +1656,10 @@ static void vdec_session_release(struct venus_inst *inst)
 
 	venus_pm_release_core(inst);
 	vdec_pm_put(inst, false);
+
+	vdec_lock(inst);
+	vdec_session_free(inst);
+	vdec_unlock(inst);
 }
 
 static int vdec_buf_init(struct vb2_buffer *vb)
@@ -1666,6 +1676,8 @@ static void vdec_buf_cleanup(struct vb2_buffer *vb)
 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct venus_buffer *buf = to_venus_buffer(vbuf);
+
+	venus_helper_wait_hw_off(inst);
 
 	mutex_lock(&inst->lock);
 	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
@@ -1890,7 +1902,7 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->ops = &vdec_vb2_ops;
-	src_vq->mem_ops = &vb2_dma_contig_memops;
+	src_vq->mem_ops = &inst->core->mem_ops;
 	src_vq->drv_priv = inst;
 	src_vq->buf_struct_size = sizeof(struct venus_buffer);
 	src_vq->allow_zero_bytesused = 1;
@@ -1905,7 +1917,7 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->ops = &vdec_vb2_ops;
-	dst_vq->mem_ops = &vb2_dma_contig_memops;
+	dst_vq->mem_ops = &inst->core->mem_ops;
 	dst_vq->drv_priv = inst;
 	dst_vq->buf_struct_size = sizeof(struct venus_buffer);
 	dst_vq->allow_zero_bytesused = 1;
@@ -2004,7 +2016,6 @@ static int vdec_close(struct file *file)
 {
 	struct venus_inst *inst = to_inst(file);
 
-	vdec_pm_get(inst);
 	cancel_work_sync(&inst->delayed_process_work);
 	/*
 	 * The session is released when the last buffer is cleaned up. Buffers
@@ -2016,7 +2027,6 @@ static int vdec_close(struct file *file)
 		vdec_session_release(inst);
 	venus_close_common(inst, file);
 	ida_destroy(&inst->dpb_ids);
-	vdec_pm_put(inst, false);
 
 	kfree(inst);
 	return 0;

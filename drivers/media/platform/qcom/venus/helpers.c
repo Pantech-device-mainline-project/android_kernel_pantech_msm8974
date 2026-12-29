@@ -6,6 +6,7 @@
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
 #include <media/videobuf2-dma-contig.h>
@@ -26,6 +27,118 @@ enum dpb_buf_owner {
 	DRIVER,
 	FIRMWARE,
 };
+
+/* Held for reading by whoever maps or unmaps buffers in the IOMMU */
+static DECLARE_RWSEM(venus_dma_sem);
+
+void venus_helper_dma_block(void)
+{
+	down_write(&venus_dma_sem);
+}
+
+void venus_helper_dma_unblock(void)
+{
+	up_write(&venus_dma_sem);
+}
+
+/*
+ * The hardware goes on with its transfers when the firmware dies: a buffer
+ * unmapped under it hangs the bus. Wait until it was off before freeing one, and
+ * do not hold the power meanwhile.
+ */
+void venus_helper_wait_hw_off(struct venus_inst *inst)
+{
+	struct venus_core *core = inst->core;
+
+	if (!wait_event_timeout(core->sys_err_done,
+				!test_bit(0, &core->sys_error) ||
+				READ_ONCE(core->hw_off),
+				msecs_to_jiffies(5000)))
+		dev_warn(core->dev, "freeing a buffer the hardware may use\n");
+}
+EXPORT_SYMBOL_GPL(venus_helper_wait_hw_off);
+
+/* An allocation that fails half way unmaps what it had */
+void *venus_helper_dma_alloc(struct venus_inst *inst, size_t size,
+			     dma_addr_t *da, unsigned long attrs)
+{
+	void *va;
+
+	down_read(&venus_dma_sem);
+	va = dma_alloc_attrs(inst->core->dev, size, da, GFP_KERNEL, attrs);
+	up_read(&venus_dma_sem);
+
+	return va;
+}
+EXPORT_SYMBOL_GPL(venus_helper_dma_alloc);
+
+void venus_helper_dma_free(struct venus_inst *inst, size_t size, void *va,
+			   dma_addr_t da, unsigned long attrs)
+{
+	venus_helper_wait_hw_off(inst);
+
+	down_read(&venus_dma_sem);
+	dma_free_attrs(inst->core->dev, size, va, da, attrs);
+	up_read(&venus_dma_sem);
+}
+EXPORT_SYMBOL_GPL(venus_helper_dma_free);
+
+static void *venus_mem_alloc(struct vb2_buffer *vb, struct device *dev,
+			     unsigned long size)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	return vb2_dma_contig_memops.alloc(vb, dev, size);
+}
+
+static void venus_mem_put(void *buf_priv)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	vb2_dma_contig_memops.put(buf_priv);
+}
+
+static int venus_mem_map_dmabuf(void *buf_priv)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	return vb2_dma_contig_memops.map_dmabuf(buf_priv);
+}
+
+static void venus_mem_unmap_dmabuf(void *buf_priv)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	vb2_dma_contig_memops.unmap_dmabuf(buf_priv);
+}
+
+static void venus_mem_detach_dmabuf(void *buf_priv)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	vb2_dma_contig_memops.detach_dmabuf(buf_priv);
+}
+
+static void *venus_mem_get_userptr(struct vb2_buffer *vb, struct device *dev,
+				   unsigned long vaddr, unsigned long size)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	return vb2_dma_contig_memops.get_userptr(vb, dev, vaddr, size);
+}
+
+static void venus_mem_put_userptr(void *buf_priv)
+{
+	guard(rwsem_read)(&venus_dma_sem);
+	vb2_dma_contig_memops.put_userptr(buf_priv);
+}
+
+/* The DMA contiguous ones, kept away from the recovery */
+void venus_helper_init_mem_ops(struct vb2_mem_ops *ops)
+{
+	*ops = vb2_dma_contig_memops;
+	ops->alloc = venus_mem_alloc;
+	ops->put = venus_mem_put;
+	ops->map_dmabuf = venus_mem_map_dmabuf;
+	ops->unmap_dmabuf = venus_mem_unmap_dmabuf;
+	ops->detach_dmabuf = venus_mem_detach_dmabuf;
+	ops->get_userptr = venus_mem_get_userptr;
+	ops->put_userptr = venus_mem_put_userptr;
+}
 
 struct intbuf {
 	struct list_head list;
@@ -95,8 +208,8 @@ static void free_dpb_buf(struct venus_inst *inst, struct intbuf *buf)
 	ida_free(&inst->dpb_ids, buf->dpb_out_tag);
 
 	list_del_init(&buf->list);
-	dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-		       buf->attrs);
+	venus_helper_dma_free(inst, buf->size, buf->va, buf->da,
+				      buf->attrs);
 	kfree(buf);
 }
 
@@ -162,7 +275,6 @@ EXPORT_SYMBOL_GPL(venus_helper_free_dpb_bufs);
 int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
-	struct device *dev = core->dev;
 	enum hfi_version ver = core->res->hfi_version;
 	struct hfi_buffer_requirements bufreq;
 	u32 buftype = inst->dpb_buftype;
@@ -202,8 +314,8 @@ int venus_helper_alloc_dpb_bufs(struct venus_inst *inst)
 		buf->size = dpb_size;
 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
 			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
+		buf->va = venus_helper_dma_alloc(inst, buf->size, &buf->da,
+						 buf->attrs);
 		if (!buf->va) {
 			ret = -ENOMEM;
 			goto fail;
@@ -258,8 +370,8 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 		buf->size = bufreq.size;
 		buf->attrs = DMA_ATTR_WRITE_COMBINE |
 			     DMA_ATTR_NO_KERNEL_MAPPING;
-		buf->va = dma_alloc_attrs(dev, buf->size, &buf->da, GFP_KERNEL,
-					  buf->attrs);
+		buf->va = venus_helper_dma_alloc(inst, buf->size, &buf->da,
+						 buf->attrs);
 		if (!buf->va) {
 			ret = -ENOMEM;
 			goto fail;
@@ -283,19 +395,21 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 	return 0;
 
 dma_free:
-	dma_free_attrs(dev, buf->size, buf->va, buf->da, buf->attrs);
+	venus_helper_dma_free(inst, buf->size, buf->va, buf->da,
+				      buf->attrs);
 fail:
 	kfree(buf);
 	return ret;
 }
 
-static int intbufs_unset_buffers(struct venus_inst *inst)
+/* The firmware gives them back here, venus_helper_intbufs_free() frees them */
+int venus_helper_intbufs_unset(struct venus_inst *inst)
 {
 	struct hfi_buffer_desc bd = {0};
-	struct intbuf *buf, *n;
+	struct intbuf *buf;
 	int ret = 0;
 
-	list_for_each_entry_safe(buf, n, &inst->internalbufs, list) {
+	list_for_each_entry(buf, &inst->internalbufs, list) {
 		bd.buffer_size = buf->size;
 		bd.buffer_type = buf->type;
 		bd.num_buffers = 1;
@@ -303,15 +417,11 @@ static int intbufs_unset_buffers(struct venus_inst *inst)
 		bd.response_required = true;
 
 		ret = hfi_session_unset_buffers(inst, &bd);
-
-		list_del_init(&buf->list);
-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-			       buf->attrs);
-		kfree(buf);
 	}
 
 	return ret;
 }
+EXPORT_SYMBOL_GPL(venus_helper_intbufs_unset);
 
 static const unsigned int intbuf_types_1xx[] = {
 	HFI_BUFFER_INTERNAL_SCRATCH(HFI_VERSION_1XX),
@@ -363,14 +473,22 @@ int venus_helper_intbufs_alloc(struct venus_inst *inst)
 	return 0;
 
 error:
-	intbufs_unset_buffers(inst);
+	venus_helper_intbufs_unset(inst);
+	venus_helper_intbufs_free(inst);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(venus_helper_intbufs_alloc);
 
-int venus_helper_intbufs_free(struct venus_inst *inst)
+void venus_helper_intbufs_free(struct venus_inst *inst)
 {
-	return intbufs_unset_buffers(inst);
+	struct intbuf *buf, *n;
+
+	list_for_each_entry_safe(buf, n, &inst->internalbufs, list) {
+		list_del_init(&buf->list);
+		venus_helper_dma_free(inst, buf->size, buf->va, buf->da,
+				      buf->attrs);
+		kfree(buf);
+	}
 }
 EXPORT_SYMBOL_GPL(venus_helper_intbufs_free);
 
@@ -393,8 +511,8 @@ void venus_helper_intbufs_free_scratch(struct venus_inst *inst)
 
 		hfi_session_unset_buffers(inst, &bd);
 
-		dma_free_attrs(inst->core->dev, buf->size, buf->va, buf->da,
-			       buf->attrs);
+		venus_helper_dma_free(inst, buf->size, buf->va, buf->da,
+				      buf->attrs);
 
 		list_del_init(&buf->list);
 		kfree(buf);
@@ -1602,9 +1720,9 @@ void venus_helper_buffers_done(struct venus_inst *inst, unsigned int type,
 }
 EXPORT_SYMBOL_GPL(venus_helper_buffers_done);
 
-void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
+/* The commands of the end of a stream, which need the power */
+void venus_helper_stop_session(struct venus_inst *inst)
 {
-	struct venus_inst *inst = vb2_get_drv_priv(q);
 	struct venus_core *core = inst->core;
 	int ret;
 
@@ -1614,7 +1732,7 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 		ret = hfi_session_stop(inst);
 		ret |= hfi_session_unload_res(inst);
 		ret |= venus_helper_unregister_bufs(inst);
-		ret |= venus_helper_intbufs_free(inst);
+		ret |= venus_helper_intbufs_unset(inst);
 		ret |= hfi_session_deinit(inst);
 
 		if (inst->session_error || test_bit(0, &core->sys_error))
@@ -1622,13 +1740,28 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 
 		if (ret)
 			hfi_session_abort(inst);
+	}
 
+	mutex_unlock(&inst->lock);
+}
+EXPORT_SYMBOL_GPL(venus_helper_stop_session);
+
+/* After venus_helper_stop_session() */
+void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
+{
+	struct venus_inst *inst = vb2_get_drv_priv(q);
+
+	mutex_lock(&inst->lock);
+
+	if (inst->streamon_out & inst->streamon_cap) {
+		venus_helper_intbufs_free(inst);
 		venus_helper_free_dpb_bufs(inst);
 
 		venus_pm_load_scale(inst);
 		INIT_LIST_HEAD(&inst->registeredbufs);
 	}
 
+	venus_helper_wait_hw_off(inst);
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 				  VB2_BUF_STATE_ERROR);
 	venus_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
@@ -1724,6 +1857,7 @@ err_unload_res:
 err_unreg_bufs:
 	venus_helper_unregister_bufs(inst);
 err_bufs_free:
+	venus_helper_intbufs_unset(inst);
 	venus_helper_intbufs_free(inst);
 	return ret;
 }

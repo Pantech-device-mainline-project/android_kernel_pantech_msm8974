@@ -31,6 +31,8 @@
 
 #include "core.h"
 #include "firmware.h"
+#include "helpers.h"
+#include "hfi_venus.h"
 #include "pm_helpers.h"
 #include "hfi_venus_io.h"
 
@@ -74,23 +76,48 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	}
 
 	mutex_lock(&core->lock);
+	WRITE_ONCE(core->hw_off, false);
 	set_bit(0, &core->sys_error);
 	set_bit(0, &core->dump_core);
 	core->fw_crashes++;
-	list_for_each_entry(inst, &core->instances, list)
-		if (inst->ops->event_notify)
-			inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
+	/* No answer comes any more for what the clients wait for */
+	list_for_each_entry(inst, &core->instances, list) {
+		inst->error = HFI_ERR_SYS_FATAL;
+		complete(&inst->done);
+	}
 	mutex_unlock(&core->lock);
 
+	/* The clients hear of it once the hardware left their buffers alone */
 	disable_irq_nosync(core->irq);
-	schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+	schedule_delayed_work(&core->work, 0);
 }
 
 static const struct hfi_core_ops venus_core_ops = {
 	.event_notify = venus_event_notify,
 };
 
-#define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
+#define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 100
+
+static bool venus_power_is_on(struct venus_core *core)
+{
+	if (core->pmdomains)
+		return pm_runtime_active(core->pmdomains->pd_devs[0]);
+
+	return dev_pm_genpd_is_on(core->dev);
+}
+
+/* Returns false while a client still needs one of them */
+static bool venus_suspend_codecs(struct venus_core *core)
+{
+	/* They are not there yet while probing */
+	if (core->dev_dec)
+		pm_runtime_suspend(core->dev_dec);
+	if (core->dev_enc)
+		pm_runtime_suspend(core->dev_enc);
+
+	return (!core->dev_dec || !pm_runtime_active(core->dev_dec)) &&
+	       (!core->dev_enc || !pm_runtime_active(core->dev_enc));
+}
 
 static void venus_sys_error_handler(struct work_struct *work)
 {
@@ -98,7 +125,8 @@ static void venus_sys_error_handler(struct work_struct *work)
 			container_of(work, struct venus_core, work.work);
 	int ret, i, max_attempts = RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS;
 	const char *err_msg = "";
-	bool failed = false;
+	struct venus_inst *inst;
+	bool failed = false, idle;
 
 	ret = pm_runtime_get_sync(core->dev);
 	if (ret < 0) {
@@ -107,33 +135,62 @@ static void venus_sys_error_handler(struct work_struct *work)
 		failed = true;
 	}
 
+	/* The interrupt thread may still be reading the queues */
+	synchronize_irq(core->irq);
+
 	core->ops->core_deinit(core);
 	core->state = CORE_UNINIT;
 
-	for (i = 0; i < max_attempts; i++) {
-		/* The decoder and encoder are not there yet while probing */
-		if ((!core->dev_dec || !pm_runtime_active(core->dev_dec)) &&
-		    (!core->dev_enc || !pm_runtime_active(core->dev_enc)))
-			break;
-		msleep(10);
-	}
-
+	/* A client that goes on queueing would turn the power on again */
+	mutex_lock(&core->pm_lock);
 	mutex_lock(&core->lock);
 
+	/*
+	 * The hardware goes on with its transfers without the firmware, and
+	 * cutting them off hangs the bus: let them end first, as downstream.
+	 * The IOMMU waits for the halted bus when it unmaps something, and keeps
+	 * the power on meanwhile, so nobody may do that now.
+	 */
+	venus_helper_dma_block();
 	venus_shutdown(core);
+
+	/*
+	 * The firmware only starts anew after the power was off, which an idle
+	 * decoder or encoder would hold for the time of its autosuspend.
+	 */
+	idle = venus_suspend_codecs(core);
+	if (idle && max_attempts)
+		venus_hfi_halt_axi(core);
+	pm_runtime_put_sync(core->dev);
+
+	for (i = 0; i < max_attempts && idle && venus_power_is_on(core); i++)
+		usleep_range(1000, 1500);
+
+	if (max_attempts && venus_power_is_on(core)) {
+		if (idle && pm_runtime_get_sync(core->dev) >= 0)
+			venus_hfi_resume_axi(core);
+		if (idle)
+			pm_runtime_put_sync(core->dev);
+		venus_helper_dma_unblock();
+		mutex_unlock(&core->lock);
+		mutex_unlock(&core->pm_lock);
+		schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+		return;
+	}
+
+	/* The buffers may go: the firmware needs the room to load */
+	WRITE_ONCE(core->hw_off, true);
+	wake_up_all(&core->sys_err_done);
+	venus_helper_dma_unblock();
 
 	if (test_bit(0, &core->dump_core)) {
 		venus_coredump(core);
 		clear_bit(0, &core->dump_core);
-	}
 
-	pm_runtime_put_sync(core->dev);
-
-	for (i = 0; i < max_attempts; i++) {
-		if (!core->pmdomains ||
-		    !pm_runtime_active(core->pmdomains->pd_devs[0]))
-			break;
-		usleep_range(1000, 1500);
+		list_for_each_entry(inst, &core->instances, list)
+			if (inst->ops->event_notify)
+				inst->ops->event_notify(inst, EVT_SESSION_ERROR,
+							NULL);
 	}
 
 	hfi_reinit(core);
@@ -144,29 +201,37 @@ static void venus_sys_error_handler(struct work_struct *work)
 		failed = true;
 	}
 
-	ret = venus_boot(core);
-	if (ret && !failed) {
-		err_msg = "boot Venus";
-		failed = true;
+	/* Without the firmware there is nothing to go on with */
+	if (!failed) {
+		ret = venus_boot(core);
+		if (ret) {
+			err_msg = "boot Venus";
+			failed = true;
+		}
 	}
 
-	ret = hfi_core_resume(core, true);
-	if (ret && !failed) {
-		err_msg = "resume HFI";
-		failed = true;
+	if (!failed) {
+		ret = hfi_core_resume(core, true);
+		if (ret) {
+			err_msg = "resume HFI";
+			failed = true;
+		}
 	}
 
 	enable_irq(core->irq);
 
 	mutex_unlock(&core->lock);
 
-	ret = hfi_core_init(core);
-	if (ret && !failed) {
-		err_msg = "init HFI";
-		failed = true;
+	if (!failed) {
+		ret = hfi_core_init(core);
+		if (ret) {
+			err_msg = "init HFI";
+			failed = true;
+		}
 	}
 
 	pm_runtime_put_sync(core->dev);
+	mutex_unlock(&core->pm_lock);
 
 	if (failed) {
 		disable_irq_nosync(core->irq);
@@ -574,6 +639,7 @@ static int venus_probe(struct platform_device *pdev)
 	mutex_init(&core->lock);
 	INIT_DELAYED_WORK(&core->work, venus_sys_error_handler);
 	init_waitqueue_head(&core->sys_err_done);
+	venus_helper_init_mem_ops(&core->mem_ops);
 
 	ret = hfi_create(core, &venus_core_ops);
 	if (ret)

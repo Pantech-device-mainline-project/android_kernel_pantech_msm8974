@@ -652,6 +652,21 @@ skip_aon_mvp_noc:
 	return 0;
 }
 
+/* Let the transfers of HFI 1xx end before the power goes */
+void venus_hfi_halt_axi(struct venus_core *core)
+{
+	if (IS_V1(core))
+		venus_halt_axi(to_hfi_priv(core));
+}
+
+void venus_hfi_resume_axi(struct venus_core *core)
+{
+	void __iomem *reg = core->vbif_base + VBIF_AXI_HALT_CTRL0;
+
+	if (IS_V1(core))
+		writel(readl(reg) & ~VBIF_AXI_HALT_CTRL0_HALT_REQ, reg);
+}
+
 static int venus_power_off(struct venus_hfi_device *hdev)
 {
 	int ret;
