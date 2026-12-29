@@ -674,6 +674,10 @@ static struct qcom_icc_node mas_mdp_port0 = {
 	.links = mas_mdp_port0_links,
 };
 
+static const u16 mas_video_links[] = {
+	MSM8974_MNOC_TO_BIMC
+};
+
 static struct qcom_icc_node mas_video_p0 = {
 	.name = "mas_video_p0",
 	.id = MSM8974_MNOC_MAS_VIDEO_P0,
@@ -683,6 +687,8 @@ static struct qcom_icc_node mas_video_p0 = {
 	.qos.ap_owned = true,
 	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
 	.qos.qos_port = 4,
+	.num_links = ARRAY_SIZE(mas_video_links),
+	.links = mas_video_links,
 };
 
 static struct qcom_icc_node mas_video_p1 = {
@@ -694,6 +700,8 @@ static struct qcom_icc_node mas_video_p1 = {
 	.qos.ap_owned = true,
 	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
 	.qos.qos_port = 5,
+	.num_links = ARRAY_SIZE(mas_video_links),
+	.links = mas_video_links,
 };
 
 static const u16 mas_vfe_links[] = {
