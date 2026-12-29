@@ -423,6 +423,18 @@ static int msm_ispif_config(struct ispif_device *ispif,
 			return rc;
 		}
 
+		/*
+		 * Whether the output passes on the first frame depends on
+		 * how many it passed on before. Start both VFEs of a split
+		 * frame from the same state.
+		 */
+		if (intftype == PIX0 && ispif->csid_version >= CSID_VERSION_V30) {
+			msm_camera_io_w_mb(STROBED_RST_EN | PIX_0_VFE_RST_STB |
+				PIX_0_CSID_RST_STB, ispif->base + (vfe_intf ?
+				ISPIF_RST_CMD_1_ADDR : ISPIF_RST_CMD_ADDR));
+			usleep_range(50, 100);
+		}
+
 		msm_ispif_sel_csid_core(ispif, intftype,
 			params->entries[i].csid, vfe_intf);
 		cid_mask = msm_ispif_get_cids_mask_from_cfg(
