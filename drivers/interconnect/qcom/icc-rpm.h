@@ -78,6 +78,7 @@ struct qcom_icc_provider {
  * @prio_level: priority level for bus communication
  * @limit_commands: activate/deactivate limiter mode during runtime
  * @ap_owned: indicates if the node is owned by the AP or by the RPM
+ * @rpm_votes: the RPM takes the bandwidth of the node, although the AP owns it
  * @qos_mode: default qos mode for this node
  * @qos_port: qos port number for finding qos registers of this node
  * @aux_qos_port: optional QoS port in addition to @qos_port. Zero means "none".
@@ -88,6 +89,7 @@ struct qcom_icc_qos {
 	u32 prio_level;
 	bool limit_commands;
 	bool ap_owned;
+	bool rpm_votes;
 	int qos_mode;
 	int qos_port;
 	u16 aux_qos_port;
