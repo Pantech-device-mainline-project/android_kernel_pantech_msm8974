@@ -153,6 +153,7 @@
 			required-opps = <&l2_opp_300000000>;
 			/* From GPLL0: the HFPLLs are off while the system sleeps */
 			opp-suspend;
+			opp-microamp = <73000>;
 			opp-microvolt = <815000 815000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <815000 815000 1100000>;
@@ -181,6 +182,7 @@
 		opp-422400000 {
 			opp-hz = /bits/ 64 <422400000>;
 			required-opps = <&l2_opp_422400000>;
+			opp-microamp = <104000>;
 			opp-microvolt = <835000 835000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <835000 835000 1100000>;
@@ -209,6 +211,7 @@
 		opp-652800000 {
 			opp-hz = /bits/ 64 <652800000>;
 			required-opps = <&l2_opp_499200000>;
+			opp-microamp = <165000>;
 			opp-microvolt = <865000 865000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <865000 865000 1100000>;
@@ -237,6 +240,7 @@
 		opp-729600000 {
 			opp-hz = /bits/ 64 <729600000>;
 			required-opps = <&l2_opp_576000000>;
+			opp-microamp = <186000>;
 			opp-microvolt = <875000 875000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <875000 875000 1100000>;
@@ -265,6 +269,7 @@
 		opp-883200000 {
 			opp-hz = /bits/ 64 <883200000>;
 			required-opps = <&l2_opp_576000000>;
+			opp-microamp = <229000>;
 			opp-microvolt = <900000 900000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <900000 900000 1100000>;
@@ -293,6 +298,7 @@
 		opp-960000000 {
 			opp-hz = /bits/ 64 <960000000>;
 			required-opps = <&l2_opp_960000000>;
+			opp-microamp = <252000>;
 			opp-microvolt = <915000 915000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <915000 915000 1100000>;
@@ -321,6 +327,7 @@
 		opp-1036800000 {
 			opp-hz = /bits/ 64 <1036800000>;
 			required-opps = <&l2_opp_1036800000>;
+			opp-microamp = <275000>;
 			opp-microvolt = <925000 925000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <925000 925000 1100000>;
@@ -349,6 +356,7 @@
 		opp-1190400000 {
 			opp-hz = /bits/ 64 <1190400000>;
 			required-opps = <&l2_opp_1036800000>;
+			opp-microamp = <321000>;
 			opp-microvolt = <950000 950000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <950000 950000 1100000>;
@@ -377,6 +385,7 @@
 		opp-1267200000 {
 			opp-hz = /bits/ 64 <1267200000>;
 			required-opps = <&l2_opp_1267200000>;
+			opp-microamp = <346000>;
 			opp-microvolt = <965000 965000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <965000 965000 1100000>;
@@ -405,6 +414,7 @@
 		opp-1497600000 {
 			opp-hz = /bits/ 64 <1497600000>;
 			required-opps = <&l2_opp_1497600000>;
+			opp-microamp = <423000>;
 			opp-microvolt = <1010000 1010000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <1010000 1010000 1100000>;
@@ -433,6 +443,7 @@
 		opp-1574400000 {
 			opp-hz = /bits/ 64 <1574400000>;
 			required-opps = <&l2_opp_1574400000>;
+			opp-microamp = <450000>;
 			opp-microvolt = <1025000 1025000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <1025000 1025000 1100000>;
@@ -461,6 +472,7 @@
 		opp-1728000000 {
 			opp-hz = /bits/ 64 <1728000000>;
 			required-opps = <&l2_opp_1651200000>;
+			opp-microamp = <506000>;
 			opp-microvolt = <1055000 1055000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <1055000 1055000 1100000>;
@@ -489,6 +501,7 @@
 		opp-1958400000 {
 			opp-hz = /bits/ 64 <1958400000>;
 			required-opps = <&l2_opp_1728000000>;
+			opp-microamp = <598000>;
 			opp-microvolt = <1100000 1100000 1100000>;
 			opp-supported-hw = <0x7>;
 			opp-microvolt-speed0-pvs0-v0 = <1100000 1100000 1100000>;
@@ -517,6 +530,7 @@
 		opp-2265600000 {
 			opp-hz = /bits/ 64 <2265600000>;
 			required-opps = <&l2_opp_1728000000>;
+			opp-microamp = <691000>;
 			opp-microvolt = <1075000 1075000 1100000>;
 			opp-supported-hw = <0x2>;
 			opp-microvolt-speed1-pvs0-v0 = <1075000 1075000 1100000>;
