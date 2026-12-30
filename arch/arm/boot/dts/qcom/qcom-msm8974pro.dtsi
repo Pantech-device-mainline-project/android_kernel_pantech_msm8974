@@ -841,6 +841,14 @@
 	};
 };
 
+&gpu_top_cooling {
+	cooling-device = <&gpu THERMAL_NO_LIMIT 4>;
+};
+
+&gpu_bottom_cooling {
+	cooling-device = <&gpu THERMAL_NO_LIMIT 4>;
+};
+
 &l2 {
 	compatible = "qcom,krait-l2-cache", "cache";
 	clocks = <&kraitcc 4>;

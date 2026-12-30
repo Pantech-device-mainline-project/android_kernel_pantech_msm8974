@@ -38,3 +38,11 @@
 		opp-peak-kBps = <0 3000000>;
 	};
 };
+
+&gpu_top_cooling {
+	cooling-device = <&gpu THERMAL_NO_LIMIT 3>;
+};
+
+&gpu_bottom_cooling {
+	cooling-device = <&gpu THERMAL_NO_LIMIT 3>;
+};

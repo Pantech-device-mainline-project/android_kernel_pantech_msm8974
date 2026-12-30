@@ -2957,6 +2957,7 @@
 
 			interrupts = <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "kgsl_3d0_irq";
+			#cooling-cells = <2>;
 
 			clocks = <&mmcc OXILI_GFX3D_CLK>,
 				 <&mmcc OXILICX_AHB_CLK>,
@@ -3379,7 +3380,15 @@
 				gpu1_alert0: trip-point0 {
 					temperature = <90000>;
 					hysteresis = <2000>;
-					type = "hot";
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				gpu_top_cooling: map0 {
+					trip = <&gpu1_alert0>;
+					/* Down to 200 MHz: 27 MHz is for idle */
+					cooling-device = <&gpu THERMAL_NO_LIMIT 1>;
 				};
 			};
 		};
@@ -3394,7 +3403,15 @@
 				gpu2_alert0: trip-point0 {
 					temperature = <90000>;
 					hysteresis = <2000>;
-					type = "hot";
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				gpu_bottom_cooling: map0 {
+					trip = <&gpu2_alert0>;
+					/* Down to 200 MHz: 27 MHz is for idle */
+					cooling-device = <&gpu THERMAL_NO_LIMIT 1>;
 				};
 			};
 		};
