@@ -36,6 +36,11 @@
 #define SPM_PMIC_DATA_1_MIN_VSEL	GENMASK(5, 0)
 #define SPM_PMIC_DATA_1_MAX_VSEL	GENMASK(21, 16)
 
+/* SAW2: what of the PMIC the data goes to, and whether it is on its way */
+#define SPM_VCTL_PORT			GENMASK(18, 16)
+#define SPM_VCTL_PORT_PHASES		1
+#define SPM_PMIC_STS_STATE		GENMASK(17, 16)
+
 #define SPM_1_1_AVS_CTL_AVS_ENABLED	BIT(27)
 #define SPM_AVS_CTL_MAX_VLVL		GENMASK(22, 17)
 #define SPM_AVS_CTL_MIN_VLVL		GENMASK(15, 10)
@@ -80,6 +85,9 @@ struct spm_reg_data {
 
 	/* Left disabled: whoever puts the system to sleep picks a mode */
 	bool default_off;
+
+	/* The supply of the cores has phases that can be shed */
+	bool has_phases;
 };
 
 struct spm_driver_data {
@@ -229,6 +237,8 @@ static const struct spm_reg_data spm_reg_8974_v2_cpu = {
 
 static const u16 spm_reg_offset_v2_1_l2[SPM_REG_NR] = {
 	[SPM_REG_CFG]		= 0x08,
+	[SPM_REG_PMIC_STS]	= 0x14,
+	[SPM_REG_VCTL]		= 0x1c,
 	[SPM_REG_SPM_CTL]	= 0x30,
 	[SPM_REG_DLY]		= 0x34,
 	[SPM_REG_PMIC_DATA_0]	= 0x40,
@@ -256,6 +266,7 @@ static const struct spm_reg_data spm_reg_8974_l2 = {
 	.start_index[PM_SLEEP_MODE_RET] = 0,
 	.start_index[PM_SLEEP_MODE_PC] = 15,
 	.default_off = true,
+	.has_phases = true,
 };
 
 /* SPM register data for 8226 */
@@ -365,6 +376,24 @@ void spm_disable_low_power_mode(struct spm_driver_data *drv)
 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
 }
 EXPORT_SYMBOL_GPL(spm_disable_low_power_mode);
+
+/* Set the number of phases the supply of the cores runs on */
+int spm_set_phases(struct spm_driver_data *drv, unsigned int phases)
+{
+	u32 sts;
+
+	if (!drv->reg_data->has_phases || !phases)
+		return -EINVAL;
+
+	spm_register_write(drv, SPM_REG_VCTL,
+			   FIELD_PREP(SPM_VCTL_PORT, SPM_VCTL_PORT_PHASES) |
+			   FIELD_PREP(SPM_VCTL_VLVL, phases - 1));
+
+	return read_poll_timeout_atomic(spm_register_read, sts,
+					!(sts & SPM_PMIC_STS_STATE), 1, 50,
+					true, drv, SPM_REG_PMIC_STS);
+}
+EXPORT_SYMBOL_GPL(spm_set_phases);
 
 static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
 {
@@ -621,6 +650,17 @@ static int spm_dev_probe(struct platform_device *pdev)
 		spm_disable_low_power_mode(drv);
 	else if (drv->reg_data->reg_offset[SPM_REG_SPM_CTL])
 		spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
+
+	if (drv->reg_data->has_phases) {
+		struct platform_device *phases;
+
+		phases = platform_device_register_data(&pdev->dev,
+						       "qcom-krait-phases",
+						       PLATFORM_DEVID_NONE,
+						       NULL, 0);
+		if (IS_ERR(phases))
+			dev_warn(&pdev->dev, "no phase control: %pe\n", phases);
+	}
 
 	if (IS_ENABLED(CONFIG_REGULATOR))
 		return spm_register_regulator(&pdev->dev, drv);

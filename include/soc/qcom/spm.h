@@ -19,6 +19,7 @@ struct spm_driver_data;
 void spm_set_low_power_mode(struct spm_driver_data *drv,
 			    enum pm_sleep_mode mode);
 void spm_disable_low_power_mode(struct spm_driver_data *drv);
+int spm_set_phases(struct spm_driver_data *drv, unsigned int phases);
 
 #if defined(CONFIG_ARM) && defined(CONFIG_ARCH_QCOM) && defined(CONFIG_HOTPLUG_CPU)
 void qcom_smp_set_die_wait(void (*wait)(void));
