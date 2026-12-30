@@ -1389,6 +1389,158 @@ static inline void emit_ar_r(const u8 rd, const u8 rt, const u8 rm,
 	}
 }
 
+#if __LINUX_ARM_ARCH__ >= 7
+static void emit_dmb_ish(struct jit_ctx *ctx)
+{
+	/* Not with emit(), which adds a condition */
+	if (ctx->target)
+		ctx->target[ctx->idx] = __opcode_to_mem_arm(ARM_INST_DMB_ISH);
+	ctx->idx++;
+}
+
+/* new = old <op> src, for one half of a doubleword or for a word */
+static void emit_atomic_op(u8 op, bool hi, s8 new, s8 old, s8 src,
+			   struct jit_ctx *ctx)
+{
+	switch (op) {
+	case BPF_ADD:
+		if (hi)
+			emit(ARM_ADC_R(new, old, src), ctx);
+		else
+			emit(ARM_ADDS_R(new, old, src), ctx);
+		break;
+	case BPF_AND:
+		emit(ARM_AND_R(new, old, src), ctx);
+		break;
+	case BPF_OR:
+		emit(ARM_ORR_R(new, old, src), ctx);
+		break;
+	case BPF_XOR:
+		emit(ARM_EOR_R(new, old, src), ctx);
+		break;
+	}
+}
+
+/*
+ * Atomic operation on *(u32 or u64 *)(dst + off), as a loop around an
+ * exclusive load and store: the address is in LR, the old value in TMP_REG_1,
+ * the new one in TMP_REG_2 and the result of the store in IP.
+ *
+ * No other memory may be touched inside the loop between the load and the
+ * store, so a source on the stack is read before the load. The operations
+ * that return the old value are fully ordered, the others are not ordered,
+ * as those of the kernel.
+ */
+static int emit_atomic(const s8 dst[], const s8 src[], s16 off, s32 imm,
+		       bool dw, struct jit_ctx *ctx)
+{
+	const s8 *old = bpf2a32[TMP_REG_1];
+	const s8 *new = bpf2a32[TMP_REG_2];
+	const s8 *r0 = bpf2a32[BPF_REG_0];
+	const s8 *rs = new;
+	const u8 op = imm & ~BPF_FETCH;
+	bool modify;
+	int loop;
+	s8 rd;
+
+	switch (imm) {
+	case BPF_ADD:
+	case BPF_AND:
+	case BPF_OR:
+	case BPF_XOR:
+	case BPF_ADD | BPF_FETCH:
+	case BPF_AND | BPF_FETCH:
+	case BPF_OR | BPF_FETCH:
+	case BPF_XOR | BPF_FETCH:
+		modify = true;
+		break;
+	case BPF_XCHG:
+	case BPF_CMPXCHG:
+		modify = false;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	rd = arm_bpf_get_reg32(dst_lo, ARM_LR, ctx);
+	if (imm8m(off) >= 0) {
+		emit(ARM_ADD_I(ARM_LR, rd, imm8m(off)), ctx);
+	} else if (imm8m(-off) >= 0) {
+		emit(ARM_SUB_I(ARM_LR, rd, imm8m(-off)), ctx);
+	} else {
+		emit_mov_i(ARM_IP, off, ctx);
+		emit(ARM_ADD_R(ARM_LR, rd, ARM_IP), ctx);
+	}
+
+	if (!modify) {
+		/* The value to store stays the same from try to try */
+		if (dw) {
+			rs = arm_bpf_get_reg64(src, new, ctx);
+		} else {
+			rd = arm_bpf_get_reg32(src_lo, new[1], ctx);
+			if (rd != new[1])
+				emit(ARM_MOV_R(new[1], rd), ctx);
+		}
+	} else if (!dw) {
+		/* One half of TMP_REG_2 is enough for the new value */
+		rd = arm_bpf_get_reg32(src_lo, new[0], ctx);
+	}
+
+	if (imm & BPF_FETCH)
+		emit_dmb_ish(ctx);
+
+	loop = ctx->idx;
+	if (dw) {
+		if (modify)
+			rs = arm_bpf_get_reg64(src, new, ctx);
+		emit(ARM_LDREXD(old[1], ARM_LR), ctx);
+		if (modify) {
+			emit_atomic_op(op, false, new[1], old[1], rs[1], ctx);
+			emit_atomic_op(op, true, new[0], old[0], rs[0], ctx);
+			rs = new;
+		} else if (imm == BPF_CMPXCHG) {
+			emit(ARM_CMP_R(old[1], r0[1]), ctx);
+			_emit(ARM_COND_EQ, ARM_CMP_R(old[0], r0[0]), ctx);
+		}
+	} else {
+		emit(ARM_LDREX(old[1], ARM_LR), ctx);
+		if (modify)
+			emit_atomic_op(op, false, new[1], old[1], rd, ctx);
+		else if (imm == BPF_CMPXCHG)
+			emit(ARM_CMP_R(old[1], r0[1]), ctx);
+	}
+
+	/* Past the store and the two instructions that follow it */
+	if (imm == BPF_CMPXCHG)
+		_emit(ARM_COND_NE, ARM_B(2), ctx);
+
+	if (dw)
+		emit(ARM_STREXD(ARM_IP, rs[1], ARM_LR), ctx);
+	else
+		emit(ARM_STREX(ARM_IP, new[1], ARM_LR), ctx);
+	emit(ARM_CMP_I(ARM_IP, 0), ctx);
+	_emit(ARM_COND_NE, ARM_B(loop - ctx->idx - 2), ctx);
+
+	if (!(imm & BPF_FETCH))
+		return 0;
+
+	emit_dmb_ish(ctx);
+
+	/* The upper half of a word that was fetched is zero */
+	if (!dw)
+		emit_mov_i(old[0], 0, ctx);
+	arm_bpf_put_reg64(imm == BPF_CMPXCHG ? r0 : src, old, ctx);
+
+	return 0;
+}
+#else
+static int emit_atomic(const s8 dst[], const s8 src[], s16 off, s32 imm,
+		       bool dw, struct jit_ctx *ctx)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 static int out_offset = -1; /* initialized on the first pass of build_body() */
 static int emit_bpf_tail_call(struct jit_ctx *ctx)
 {
@@ -1898,7 +2050,10 @@ exit:
 	/* Atomic ops */
 	case BPF_STX | BPF_ATOMIC | BPF_W:
 	case BPF_STX | BPF_ATOMIC | BPF_DW:
-		goto notyet;
+		if (emit_atomic(dst, src, off, imm, BPF_SIZE(code) == BPF_DW,
+				ctx))
+			goto notyet;
+		break;
 	/* STX: *(size *)(dst + off) = src */
 	case BPF_STX | BPF_MEM | BPF_W:
 	case BPF_STX | BPF_MEM | BPF_H:
