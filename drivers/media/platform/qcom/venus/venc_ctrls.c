@@ -67,21 +67,34 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 	return 0;
 }
 
-static int dynamic_bitrate_update(struct venus_inst *inst, u32 bitrate,
-				  u32 layer_id)
+/*
+ * Set a property of a session that is streaming. The encoder may have
+ * suspended while no frames came, and this writes to the hardware.
+ */
+static int venc_set_property(struct venus_inst *inst, u32 ptype, void *pdata)
 {
 	int ret = 0;
 
 	mutex_lock(&inst->lock);
 	if (inst->streamon_out && inst->streamon_cap) {
-		u32 ptype = HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE;
-		struct hfi_bitrate brate = { .bitrate = bitrate, .layer_id = layer_id };
-
-		ret = hfi_session_set_property(inst, ptype, &brate);
+		ret = venc_pm_get(inst);
+		if (!ret) {
+			ret = hfi_session_set_property(inst, ptype, pdata);
+			venc_pm_put(inst, true);
+		}
 	}
 	mutex_unlock(&inst->lock);
 
 	return ret;
+}
+
+static int dynamic_bitrate_update(struct venus_inst *inst, u32 bitrate,
+				  u32 layer_id)
+{
+	struct hfi_bitrate brate = { .bitrate = bitrate, .layer_id = layer_id };
+
+	return venc_set_property(inst, HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE,
+				 &brate);
 }
 
 static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
@@ -92,7 +105,6 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 	struct hfi_ltr_use ltr_use;
 	struct hfi_ltr_mark ltr_mark;
 	u32 bframes;
-	u32 ptype;
 	int ret;
 
 	switch (ctrl->id) {
@@ -218,20 +230,14 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEADER_MODE:
 		ctr->header_mode = ctrl->val;
-		mutex_lock(&inst->lock);
-		if (inst->streamon_out && inst->streamon_cap) {
-			if (ctrl->val == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)
-				en.enable = 0;
-			else
-				en.enable = 1;
-			ptype = HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER;
-			ret = hfi_session_set_property(inst, ptype, &en);
-			if (ret) {
-				mutex_unlock(&inst->lock);
-				return ret;
-			}
-		}
-		mutex_unlock(&inst->lock);
+		if (ctrl->val == V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)
+			en.enable = 0;
+		else
+			en.enable = 1;
+		ret = venc_set_property(inst, HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER,
+					&en);
+		if (ret)
+			return ret;
 		break;
 	case V4L2_CID_MPEG_VIDEO_GOP_SIZE:
 		ret = venc_calc_bpframes(ctrl->val, ctr->num_b_frames, &bframes,
@@ -259,17 +265,10 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctr->num_b_frames = bframes;
 		break;
 	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
-		mutex_lock(&inst->lock);
-		if (inst->streamon_out && inst->streamon_cap) {
-			ptype = HFI_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME;
-			ret = hfi_session_set_property(inst, ptype, &en);
-
-			if (ret) {
-				mutex_unlock(&inst->lock);
-				return ret;
-			}
-		}
-		mutex_unlock(&inst->lock);
+		ret = venc_set_property(inst, HFI_PROPERTY_CONFIG_VENC_REQUEST_SYNC_FRAME,
+					&en);
+		if (ret)
+			return ret;
 		break;
 	case V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE:
 		ctr->rc_enable = ctrl->val;
@@ -290,32 +289,20 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctr->ltr_count = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_FRAME_LTR_INDEX:
-		mutex_lock(&inst->lock);
-		if (inst->streamon_out && inst->streamon_cap) {
-			ptype = HFI_PROPERTY_CONFIG_VENC_MARKLTRFRAME;
-			ltr_mark.mark_frame = ctrl->val;
-			ret = hfi_session_set_property(inst, ptype, &ltr_mark);
-			if (ret) {
-				mutex_unlock(&inst->lock);
-				return ret;
-			}
-		}
-		mutex_unlock(&inst->lock);
+		ltr_mark.mark_frame = ctrl->val;
+		ret = venc_set_property(inst, HFI_PROPERTY_CONFIG_VENC_MARKLTRFRAME,
+					&ltr_mark);
+		if (ret)
+			return ret;
 		break;
 	case V4L2_CID_MPEG_VIDEO_USE_LTR_FRAMES:
-		mutex_lock(&inst->lock);
-		if (inst->streamon_out && inst->streamon_cap) {
-			ptype = HFI_PROPERTY_CONFIG_VENC_USELTRFRAME;
-			ltr_use.ref_ltr = ctrl->val;
-			ltr_use.use_constrnt = true;
-			ltr_use.frames = 0;
-			ret = hfi_session_set_property(inst, ptype, &ltr_use);
-			if (ret) {
-				mutex_unlock(&inst->lock);
-				return ret;
-			}
-		}
-		mutex_unlock(&inst->lock);
+		ltr_use.ref_ltr = ctrl->val;
+		ltr_use.use_constrnt = true;
+		ltr_use.frames = 0;
+		ret = venc_set_property(inst, HFI_PROPERTY_CONFIG_VENC_USELTRFRAME,
+					&ltr_use);
+		if (ret)
+			return ret;
 		break;
 	case V4L2_CID_COLORIMETRY_HDR10_CLL_INFO:
 		ctr->cll = *ctrl->p_new.p_hdr10_cll;

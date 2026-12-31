@@ -552,11 +552,17 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 		if (!(inst->streamon_out && inst->streamon_cap))
 			goto unlock;
 
+		/* It may have suspended while no frames came */
+		ret = venc_pm_get(inst);
+		if (ret)
+			goto unlock;
+
 		fdata.buffer_type = HFI_BUFFER_INPUT;
 		fdata.flags |= HFI_BUFFERFLAG_EOS;
 		fdata.device_addr = 0xdeadb000;
 
 		ret = hfi_session_process_buf(inst, &fdata);
+		venc_pm_put(inst, true);
 
 		inst->enc_state = VENUS_ENC_STATE_DRAIN;
 	} else if (cmd->cmd == V4L2_ENC_CMD_START) {
@@ -606,7 +612,7 @@ static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 	.vidioc_encoder_cmd = venc_encoder_cmd,
 };
 
-static int venc_pm_get(struct venus_inst *inst)
+int venc_pm_get(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 	struct device *dev = core->dev_enc;
@@ -619,7 +625,7 @@ static int venc_pm_get(struct venus_inst *inst)
 	return ret < 0 ? ret : 0;
 }
 
-static int venc_pm_put(struct venus_inst *inst, bool autosuspend)
+int venc_pm_put(struct venus_inst *inst, bool autosuspend)
 {
 	struct venus_core *core = inst->core;
 	struct device *dev = core->dev_enc;
