@@ -1981,6 +1981,7 @@ static irqreturn_t bq24190_irq_handler_thread(int irq, void *data)
 	error = pm_runtime_resume_and_get(bdi->dev);
 	if (error < 0) {
 		dev_warn(bdi->dev, "pm_runtime_get failed: %i\n", error);
+		bdi->irq_event = false;
 		return IRQ_NONE;
 	}
 	bq24190_check_status(bdi);
@@ -2461,6 +2462,7 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq24190_dev_info *bdi = i2c_get_clientdata(client);
+	bool had_power = bdi->ss_reg & BQ24190_REG_SS_PG_STAT_MASK;
 	int error;
 
 	if (bdi->pg && device_may_wakeup(dev))
@@ -2483,6 +2485,14 @@ static __maybe_unused int bq24190_pm_resume(struct device *dev)
 	 */
 	bq24190_set_config(bdi);
 	bq24190_read(bdi, BQ24190_REG_SS, &bdi->ss_reg);
+
+	/*
+	 * The interrupt of a cable that woke the system up may have come while
+	 * the i2c bus still slept, and have been able to read nothing.
+	 */
+	if (!had_power && (bdi->ss_reg & BQ24190_REG_SS_PG_STAT_MASK))
+		bq24190_charger_external_power_changed(bdi->charger);
+	bq24190_configure_usb_otg(bdi, bdi->ss_reg);
 
 	if (error >= 0) {
 		pm_runtime_put_autosuspend(bdi->dev);
