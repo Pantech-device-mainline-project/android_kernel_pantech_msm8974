@@ -193,6 +193,8 @@ struct qcom_smd_endpoint {
  * @cb:			callback function registered for this channel
  * @recv_lock:		guard for rx info modifications and cb pointer
  * @pkt_size:		size of the currently handled packet
+ * @large_buf:		buffer for a packet that does not fit in the rx fifo
+ * @large_len:		number of bytes of that packet received so far
  * @drvdata:		driver private data
  * @list:		lite entry for @channels in qcom_smd_edge
  */
@@ -222,6 +224,8 @@ struct qcom_smd_channel {
 	spinlock_t recv_lock;
 
 	int pkt_size;
+	void *large_buf;
+	int large_len;
 
 	void *drvdata;
 
@@ -363,6 +367,10 @@ struct qcom_smd_alloc_entry {
  * of the packet.
  */
 #define SMD_PACKET_HEADER_LEN	20
+
+/* The most the remote fills a fifo with, and a limit for what is a packet */
+#define SMD_FIFO_MAX_FILL(channel)	((channel)->fifo_size - 4)
+#define SMD_MAX_LARGE_PACKET		SZ_64K
 
 /*
  * Signal the remote processor associated with 'channel'.
@@ -577,6 +585,44 @@ static int qcom_smd_channel_recv_single(struct qcom_smd_channel *channel)
 }
 
 /*
+ * A packet that is larger than the fifo never is in there as a whole: the
+ * remote writes as much as there is room for and waits for us to read it.
+ * Collect the parts and deliver the packet once it is complete.
+ */
+static void qcom_smd_channel_recv_large(struct qcom_smd_channel *channel,
+					size_t avail)
+{
+	struct rpmsg_endpoint *ept = &channel->qsept->ept;
+	size_t len = min_t(size_t, avail, channel->pkt_size - channel->large_len);
+
+	if (!channel->large_len && channel->pkt_size <= SMD_MAX_LARGE_PACKET)
+		channel->large_buf = kmalloc(channel->pkt_size, GFP_ATOMIC);
+
+	/* Without a buffer the packet is lost, but not the channel */
+	if (channel->large_buf)
+		qcom_smd_channel_peek(channel,
+				      channel->large_buf + channel->large_len,
+				      len);
+	qcom_smd_channel_advance(channel, len);
+	channel->large_len += len;
+
+	if (channel->large_len < channel->pkt_size)
+		return;
+
+	if (!channel->large_buf ||
+	    ept->cb(ept->rpdev, channel->large_buf, channel->pkt_size,
+		    ept->priv, RPMSG_ADDR_ANY) < 0)
+		dev_warn_ratelimited(&channel->edge->dev,
+				     "%s: dropped a packet of %d bytes\n",
+				     channel->name, channel->pkt_size);
+
+	kfree(channel->large_buf);
+	channel->large_buf = NULL;
+	channel->large_len = 0;
+	channel->pkt_size = 0;
+}
+
+/*
  * Per channel interrupt handling
  */
 static bool qcom_smd_channel_intr(struct qcom_smd_channel *channel)
@@ -617,6 +663,10 @@ static bool qcom_smd_channel_intr(struct qcom_smd_channel *channel)
 			qcom_smd_channel_peek(channel, &pktlen, sizeof(pktlen));
 			qcom_smd_channel_advance(channel, SMD_PACKET_HEADER_LEN);
 			channel->pkt_size = le32_to_cpu(pktlen);
+		} else if (channel->pkt_size > SMD_FIFO_MAX_FILL(channel)) {
+			if (!avail)
+				break;
+			qcom_smd_channel_recv_large(channel, avail);
 		} else if (channel->pkt_size && avail >= channel->pkt_size) {
 			ret = qcom_smd_channel_recv_single(channel);
 			if (ret)
@@ -872,6 +922,8 @@ out_close_timeout:
  */
 static void qcom_smd_channel_close(struct qcom_smd_channel *channel)
 {
+	unsigned long flags;
+
 	qcom_smd_channel_set_callback(channel, NULL);
 
 	kfree(channel->bounce_buffer);
@@ -879,6 +931,12 @@ static void qcom_smd_channel_close(struct qcom_smd_channel *channel)
 
 	qcom_smd_channel_set_state(channel, SMD_CHANNEL_CLOSED);
 	qcom_smd_channel_reset(channel);
+
+	spin_lock_irqsave(&channel->recv_lock, flags);
+	kfree(channel->large_buf);
+	channel->large_buf = NULL;
+	channel->large_len = 0;
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
 }
 
 static struct qcom_smd_channel *
