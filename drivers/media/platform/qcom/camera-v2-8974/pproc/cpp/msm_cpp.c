@@ -63,6 +63,8 @@
 #define MSM_CPP_LOAD_WINDOW_MS 300
 #define MSM_CPP_LOAD_UP 80
 #define MSM_CPP_LOAD_DOWN 55
+/* A frame that takes this long leaves no time for a second stream at 30 fps */
+#define MSM_CPP_LONG_FRAME_MS 25
 
 #define CPP_FW_VERSION_1_2_0	0x10020000
 #define CPP_FW_VERSION_1_4_0	0x10040000
@@ -670,6 +672,7 @@ static void msm_cpp_load_reset(struct cpp_device *cpp_dev)
 	cpp_dev->core_rate = MSM_CPP_TURBO_CLOCK;
 	cpp_dev->load_frames = 0;
 	cpp_dev->busy_ns = 0;
+	cpp_dev->long_frame = false;
 	cpp_dev->window_start = ktime_get();
 	spin_unlock_bh(&cpp_dev->load_lock);
 }
@@ -685,24 +688,31 @@ static void msm_cpp_load_start(struct cpp_device *cpp_dev)
 /*
  * A frame is done. Change to the boost rate when there is hardly any time
  * left between the frames, and back when the lower rate would do as well.
+ * Full size frames need it from the first one on: by the end of the window
+ * the buffers have run out.
  */
 static void msm_cpp_load_done(struct cpp_device *cpp_dev)
 {
 	unsigned long rate = cpp_dev->core_rate;
 	ktime_t now = ktime_get();
-	s64 window;
+	s64 window, busy;
 	int load;
 
 	spin_lock_bh(&cpp_dev->load_lock);
 	if (!cpp_dev->load_frames)
 		goto out;
 	cpp_dev->load_frames--;
-	cpp_dev->busy_ns += ktime_to_ns(ktime_sub(now, cpp_dev->busy_since));
+	busy = ktime_to_ns(ktime_sub(now, cpp_dev->busy_since));
+	cpp_dev->busy_ns += busy;
 	cpp_dev->busy_since = now;
+	if (busy > MSM_CPP_LONG_FRAME_MS * NSEC_PER_MSEC) {
+		cpp_dev->long_frame = true;
+		rate = cpp_dev->boost_rate;
+	}
 
 	window = ktime_to_ns(ktime_sub(now, cpp_dev->window_start));
 	if (window < MSM_CPP_LOAD_WINDOW_MS * NSEC_PER_MSEC)
-		goto out;
+		goto set_rate;
 
 	load = div64_s64(cpp_dev->busy_ns * 100, window);
 	cpp_dev->busy_ns = 0;
@@ -710,8 +720,10 @@ static void msm_cpp_load_done(struct cpp_device *cpp_dev)
 
 	if (load > MSM_CPP_LOAD_UP)
 		rate = cpp_dev->boost_rate;
-	else if (load < MSM_CPP_LOAD_DOWN)
+	else if (load < MSM_CPP_LOAD_DOWN && !cpp_dev->long_frame)
 		rate = MSM_CPP_TURBO_CLOCK;
+	cpp_dev->long_frame = false;
+set_rate:
 	if (cpp_dev->boost_rate && rate != cpp_dev->core_rate) {
 		WRITE_ONCE(cpp_dev->core_rate, rate);
 		schedule_work(&cpp_dev->rate_work);

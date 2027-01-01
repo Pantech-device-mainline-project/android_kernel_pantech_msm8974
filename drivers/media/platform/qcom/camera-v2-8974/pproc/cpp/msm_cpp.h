@@ -213,6 +213,7 @@ struct cpp_device {
 	/* The time frames were in the hardware since window_start */
 	spinlock_t load_lock;
 	unsigned int load_frames;
+	bool long_frame;
 	ktime_t window_start;
 	ktime_t busy_since;
 	s64 busy_ns;
