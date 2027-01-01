@@ -132,6 +132,8 @@ MODULE_DEVICE_TABLE(of, imx214_dt_match);
 static struct platform_driver imx214_platform_driver = {
 	.driver = {
 		.name = "qcom,imx214",
+		/* userspace numbers the cameras in the order of their nodes */
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 		.owner = THIS_MODULE,
 		.of_match_table = imx214_dt_match,
 	},

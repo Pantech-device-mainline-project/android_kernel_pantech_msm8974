@@ -155,13 +155,15 @@ enum v4l2_mbus_pixelcode {
  * the sensors, the EEPROM, the actuator and the OIS are children the CCI
  * adds when it probes. Register them as ordinary drivers that probe
  * asynchronously instead, so that they bind whenever the CCI comes up and
- * that a failure of theirs does not take the boot down with it.
+ * that a failure of theirs does not take the boot down with it. A driver that
+ * sets a probe type keeps it: the sensors probe one after the other.
  */
 static inline int camv2_platform_driver_probe(struct platform_driver *drv,
 		int (*probe)(struct platform_device *))
 {
 	drv->probe = probe;
-	drv->driver.probe_type = PROBE_PREFER_ASYNCHRONOUS;
+	if (drv->driver.probe_type == PROBE_DEFAULT_STRATEGY)
+		drv->driver.probe_type = PROBE_PREFER_ASYNCHRONOUS;
 	return platform_driver_register(drv);
 }
 #undef platform_driver_probe
