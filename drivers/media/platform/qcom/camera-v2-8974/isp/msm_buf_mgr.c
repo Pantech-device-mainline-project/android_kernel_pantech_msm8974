@@ -354,6 +354,7 @@ static int msm_isp_get_lone_buf(struct msm_isp_buf_mgr *buf_mgr,
 	buf->buf_put_count = ISP_SHARE_BUF_CLIENT - 1;
 	buf->buf_reuse_flag = 0;
 	buf->half_done_time = 0;
+	buf->lone = true;
 	spin_unlock_irqrestore(&bufq->bufq_lock, flags);
 
 	*buf_info = buf;
@@ -512,9 +513,12 @@ static int msm_isp_get_buf(struct msm_isp_buf_mgr *buf_mgr, uint32_t id,
 			temp_buf_info->buf_get_count = 1;
 			list_add_tail(&temp_buf_info->share_list,
 						  &bufq->share_head);
+			/* The other VFE drops the same frame after this one */
+			rc = -EINPROGRESS;
 		}
 	} else {
 		(*buf_info)->state = MSM_ISP_BUFFER_STATE_DEQUEUED;
+		(*buf_info)->lone = false;
 		if (bufq->buf_type == ISP_SHARE_BUF) {
 			memset((*buf_info)->buf_used, 0,
 				   sizeof(uint8_t) * bufq->buf_client_count);
@@ -648,6 +652,7 @@ static int msm_isp_buf_done(struct msm_isp_buf_mgr *buf_mgr,
 			to_vb2_v4l2_buffer(buf_info->vb2_buf)->sequence = frame_id;
 			buf_mgr->vb2_ops->buf_done(buf_info->vb2_buf,
 				bufq->session_id, bufq->stream_id,
+				buf_info->lone ? VB2_BUF_STATE_ERROR :
 				VB2_BUF_STATE_DONE);
 		} else {
 			rc = msm_isp_put_buf(buf_mgr, buf_info->bufq_handle,
@@ -870,6 +875,7 @@ int msm_isp_buf_share_resync(struct msm_isp_buf_mgr *buf_mgr,
 		} else {
 			/* Its VFE passes it on alone when done */
 			buf->buf_put_count = ISP_SHARE_BUF_CLIENT - 1;
+			buf->lone = true;
 		}
 		num_resync++;
 	}

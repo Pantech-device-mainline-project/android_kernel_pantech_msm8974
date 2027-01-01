@@ -986,6 +986,8 @@ static int msm_isp_cfg_ping_pong_address(struct vfe_device *vfe_dev,
 			vfe_dev->pdev->id, bufq_handle, &buf);
 
 	if (rc < 0) {
+		if (rc == -EINPROGRESS)
+			return rc;
 		vfe_dev->error_info.stream_framedrop_count[stream_idx]++;
 		if (stream_info->bufq_scratch_handle &&
 				stream_info->request_frame)
@@ -1058,6 +1060,15 @@ static void msm_isp_process_done_buf(struct vfe_device *vfe_dev,
 						buf->bufq_handle, &buf_src);
 		if (stream_info->buf_divert && rc == 0 &&
 				buf_src != MSM_ISP_BUFFER_SRC_SCRATCH) {
+			if (buf->lone) {
+				/* Half a picture is of no use to the CPP */
+				vfe_dev->buf_mgr->ops->put_buf(
+					vfe_dev->buf_mgr, buf->bufq_handle,
+					buf->buf_idx);
+				msm_isp_process_frame_drop(vfe_dev,
+					stream_info, ts);
+				return;
+			}
 			rc = vfe_dev->buf_mgr->ops->buf_divert(vfe_dev->buf_mgr,
 				buf->bufq_handle, buf->buf_idx,
 				&ts->buf_time, frame_id, vfe_dev->pdev->id);
@@ -1778,7 +1789,7 @@ void msm_isp_process_axi_irq(struct vfe_device *vfe_dev,
 				if (done_buf && !rc)
 					msm_isp_process_done_buf(vfe_dev,
 					stream_info, done_buf, ts);
-				if (done_buf && rc)
+				if (done_buf && rc && rc != -EINPROGRESS)
 					/* Propagate frame drop */
 					msm_isp_process_frame_drop(vfe_dev,
 					stream_info, ts);
@@ -1829,7 +1840,7 @@ void msm_isp_process_axi_irq(struct vfe_device *vfe_dev,
 				if (done_buf && !rc)
 					msm_isp_process_done_buf(vfe_dev,
 					stream_info, done_buf, ts);
-				if (done_buf && rc)
+				if (done_buf && rc && rc != -EINPROGRESS)
 					/* Propagate frame drop */
 					msm_isp_process_frame_drop(vfe_dev,
 					stream_info, ts);

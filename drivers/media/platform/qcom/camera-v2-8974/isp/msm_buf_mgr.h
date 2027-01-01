@@ -84,6 +84,8 @@ struct msm_isp_buffer {
 	/* when and by which VFE the first half of a shared buffer was done */
 	ktime_t half_done_time;
 	uint8_t half_done_id;
+	/* only one VFE writes the shared buffer: half a picture */
+	bool lone;
 };
 
 struct msm_isp_bufq {
