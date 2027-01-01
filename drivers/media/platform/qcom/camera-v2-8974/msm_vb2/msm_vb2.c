@@ -284,7 +284,8 @@ static int msm_vb2_put_buf(struct vb2_buffer *vb, int session_id,
 }
 
 static int msm_vb2_buf_done(struct vb2_buffer *vb, int session_id,
-				unsigned int stream_id)
+				unsigned int stream_id,
+				enum vb2_buffer_state state)
 {
 	unsigned long flags;
 	struct msm_vb2_buffer *msm_vb2;
@@ -300,7 +301,7 @@ static int msm_vb2_buf_done(struct vb2_buffer *vb, int session_id,
 			container_of(vb, struct msm_vb2_buffer, vb2_v4l2_buf.vb2_buf);
 		/* put buf before buf done */
 		if (msm_vb2->in_freeq) {
-			vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+			vb2_buffer_done(vb, state);
 			msm_vb2->in_freeq = 0;
 			rc = 0;
 		} else

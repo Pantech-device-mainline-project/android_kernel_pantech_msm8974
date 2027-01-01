@@ -647,7 +647,8 @@ static int msm_isp_buf_done(struct msm_isp_buf_mgr *buf_mgr,
 			buf_info->vb2_buf->timestamp = camv2_timeval_to_ns(&(*tv));
 			to_vb2_v4l2_buffer(buf_info->vb2_buf)->sequence = frame_id;
 			buf_mgr->vb2_ops->buf_done(buf_info->vb2_buf,
-				bufq->session_id, bufq->stream_id);
+				bufq->session_id, bufq->stream_id,
+				VB2_BUF_STATE_DONE);
 		} else {
 			rc = msm_isp_put_buf(buf_mgr, buf_info->bufq_handle,
 						buf_info->buf_idx);

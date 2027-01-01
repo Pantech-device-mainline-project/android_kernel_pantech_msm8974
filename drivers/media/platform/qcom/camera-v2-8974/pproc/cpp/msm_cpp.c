@@ -1967,7 +1967,8 @@ long msm_cpp_subdev_ioctl(struct v4l2_subdev *sd,
 			break;
 		}
 		buff_mgr_info.frame_id = frame_info.frame_id;
-		rc = msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_BUF_DONE,
+		/* the frame was dropped: the buffer has no picture */
+		rc = msm_cpp_buffer_ops(cpp_dev, VIDIOC_MSM_BUF_MNGR_BUF_ERROR,
 			&buff_mgr_info);
 		if (rc < 0) {
 			pr_err("error in buf done\n");
