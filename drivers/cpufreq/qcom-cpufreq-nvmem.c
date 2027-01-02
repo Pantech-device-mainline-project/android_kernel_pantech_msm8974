@@ -22,6 +22,7 @@
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_domain.h>
@@ -487,6 +488,30 @@ static void qcom_cpufreq_suspend_pd_devs(struct qcom_cpufreq_drv *drv, unsigned 
 		device_set_awake_path(pd_list->pd_devs[i]);
 }
 
+/*
+ * The OPPs of the Krait cores require OPPs of their L2 cache. They cannot be
+ * set before the driver of the cache has added its table.
+ */
+static bool qcom_cpufreq_l2_ready(struct device *cpu_dev)
+{
+	struct platform_device *l2_pdev;
+	bool ready;
+
+	struct device_node *np __free(device_node) =
+		of_find_next_cache_node(cpu_dev->of_node);
+	if (!np || !of_device_is_compatible(np, "qcom,krait-l2-cache"))
+		return true;
+
+	l2_pdev = of_find_device_by_node(np);
+	if (!l2_pdev)
+		return false;
+
+	ready = device_is_bound(&l2_pdev->dev);
+	put_device(&l2_pdev->dev);
+
+	return ready;
+}
+
 static int qcom_cpufreq_probe(struct platform_device *pdev)
 {
 	struct qcom_cpufreq_drv *drv;
@@ -511,6 +536,10 @@ static int qcom_cpufreq_probe(struct platform_device *pdev)
 	      of_device_is_compatible(np, "operating-points-v2-krait-cpu");
 	if (!ret)
 		return -ENOENT;
+
+	if (!qcom_cpufreq_l2_ready(cpu_dev))
+		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
+				     "waiting for the L2 cache\n");
 
 	drv = devm_kzalloc_flex(&pdev->dev, *drv, cpus, num_possible_cpus());
 	if (!drv)
