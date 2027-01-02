@@ -32,6 +32,25 @@
 		regulator-name = "gdsc_jpeg";
 		power-domains = <&mmcc CAMSS_JPEG_GDSC>;
 	};
+
+	/*
+	 * 4K at 30 fps with a 1080p preview takes all the time the CPP has at
+	 * 320 MHz, the most the vendor kernel sets. Go beyond that for it. The
+	 * nominal voltage is good for 266.67 MHz on the chips before the Pro.
+	 */
+	cpp_opp_table: opp-table-cpp {
+		compatible = "operating-points-v2";
+
+		cpp_opp_320000000: opp-320000000 {
+			opp-hz = /bits/ 64 <320000000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+		};
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+		};
+	};
 };
 
 &pm8941_chg_boost {
@@ -389,7 +408,7 @@
 			      "camss_top_ahb_clk";
 	};
 
-	camera_cpp: qcom,cpp@fda04000 {
+	qcom,cpp@fda04000 {
 		cell-index = <0>;
 		compatible = "qcom,cpp";
 		reg = <0xfda04000 0x100>,
@@ -411,6 +430,8 @@
 			      "camss_vfe_vfe_clk", "iface_clk",
 			      "cpp_core_clk", "cpp_iface_clk", "cpp_bus_clk",
 			      "micro_iface_clk";
+		power-domains = <&rpmpd MSM8974_VDDCX>;
+		operating-points-v2 = <&cpp_opp_table>;
 	};
 
 	camera_cci: qcom,cci@fda0c000 {

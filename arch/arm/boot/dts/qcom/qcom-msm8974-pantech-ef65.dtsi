@@ -149,11 +149,6 @@
 #include "qcom-msm8974-pantech-imx214-camera.dtsi"
 #include "qcom-msm8974-pantech-ef65-dmb.dtsi"
 
-/* The nominal voltage is good for 266.67 MHz on the chips before the Pro */
-&cpp_opp_320000000 {
-	required-opps = <&rpmpd_opp_super_turbo>;
-};
-
 &camera0 {
 	gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>,
 		<&tlmm 95 GPIO_ACTIVE_HIGH>,

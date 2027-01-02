@@ -187,6 +187,10 @@
 #include "qcom-msm8974pro-pantech-ef63-dmb.dtsi"
 #include "qcom-msm8974-pantech-nfc.dtsi"
 
+&cpp_opp_320000000 {
+	required-opps = <&rpmpd_opp_nom>;
+};
+
 &camera0 {
 	gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>,
 		<&tlmm 57 GPIO_ACTIVE_HIGH>,
